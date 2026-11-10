@@ -74,6 +74,36 @@ where
     .map_err(|e| backend_error("db", -7, format!("数据库任务失败：{e}")))?
 }
 
+/// 把数据库里的平台字符串转换为 [`Provider`]；未知值返回 `provider` 错误。
+pub fn provider_from_db(value: &str) -> Result<crate::types::Provider, BackendClientError> {
+    use crate::types::Provider;
+    match value {
+        "quark" => Ok(Provider::Quark),
+        "baidu" => Ok(Provider::Baidu),
+        "xunlei" => Ok(Provider::Xunlei),
+        _ => Err(backend_error("provider", -3, "账号平台无效")),
+    }
+}
+
+/// 读取账号的平台与登录凭证（Cookie / 迅雷凭证串）。凭证只在 Rust 侧流转，不返回给前端。
+/// 账号不存在返回 `db` 错误；凭证为空返回 `auth`（1002）错误，提示重新登录。
+pub async fn load_account_credential(
+    app: &AppHandle,
+    account_id: String,
+) -> Result<(crate::types::Provider, String), BackendClientError> {
+    let account = with_connection(app, "db", move |conn| {
+        account_repo::find_account(conn, &account_id)?
+            .ok_or_else(|| backend_error("db", -3, "账号不存在"))
+    })
+    .await?;
+    let provider = provider_from_db(&account.provider)?;
+    let credential = account
+        .credential
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| backend_error("auth", 1002, "账号缺少登录态，请重新登录"))?;
+    Ok((provider, credential))
+}
+
 /// 将登录结果中的敏感凭证直接写入 SQLite，不经过前端状态。
 pub async fn save_login_result(
     app: &AppHandle,
@@ -154,6 +184,15 @@ mod migration_tests {
             Some("secret")
         );
         assert!(!settings_repo::has_api_key(&conn).unwrap());
+    }
+
+    #[test]
+    fn provider_from_db_should_map_known_platforms_only() {
+        use crate::types::Provider;
+        assert_eq!(Provider::Quark, provider_from_db("quark").unwrap());
+        assert_eq!(Provider::Baidu, provider_from_db("baidu").unwrap());
+        assert_eq!(Provider::Xunlei, provider_from_db("xunlei").unwrap());
+        assert_eq!("provider", provider_from_db("aliyun").unwrap_err().stage);
     }
 }
 

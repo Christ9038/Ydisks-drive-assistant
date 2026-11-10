@@ -93,7 +93,7 @@ pub(crate) async fn baidu_account_info(
 }
 
 /// 获取百度 bdstoken，转存与创建分享接口都需要它作为防伪参数；未返回时报 `baidu_bdstoken` 错误。
-pub(crate) async fn baidu_get_bdstoken(cookie: &str) -> Result<String, BackendClientError> {
+pub async fn baidu_get_bdstoken(cookie: &str) -> Result<String, BackendClientError> {
     let headers = baidu_headers(cookie, "https://pan.baidu.com/disk/home");
     let url = "https://pan.baidu.com/api/gettemplatevariable?fields=[%22bdstoken%22]&channel=chunlei&web=1&app_id=250528&bdstoken=null&clienttype=0";
     let data = run_http_json_request::<serde_json::Value>(
@@ -116,7 +116,7 @@ pub(crate) async fn baidu_get_bdstoken(cookie: &str) -> Result<String, BackendCl
 }
 
 /// 列出百度指定目录下的文件元数据（含子目录与文件），`errno` 非 0 时返回空列表。
-pub(crate) async fn baidu_list_files(
+pub async fn baidu_list_files(
     cookie: &str,
     path: &str,
     bdstoken: &str,
@@ -280,13 +280,29 @@ async fn baidu_share_api_list(
     Ok(share_list)
 }
 
-/// 转存百度分享链接到指定目录，并生成新的百度分享链接。
-pub async fn transfer_baidu_share(
+/// 已验证提取码并读出根目录文件列表的百度分享，转存与链接检测共用。
+#[derive(Debug, Clone)]
+pub struct BaiduShareContext {
+    /// 分享 surl（`/s/` 之后的原始 token，含前导 `1`）。
+    pub surl: String,
+    /// 访问该分享用的 Cookie：有提取码时已追加验证得到的 `BDCLND`。
+    pub session_cookie: String,
+    /// 分享根目录的文件元数据（`fs_id` / `server_filename` / `isdir` / `size` 等）。
+    pub file_list: Vec<Value>,
+    /// 分享 ID。
+    pub shareid: String,
+    /// 分享者 uk。
+    pub uk: String,
+    /// 转存所需的 sekey（可能为空）。
+    pub sekey: String,
+}
+
+/// 读取百度分享：校验 Cookie、验证提取码，再经 `share/wxlist`（失败时回退 `share/list`）读出根目录文件列表。
+/// 只调用 JSON API，不解析 HTML。
+pub async fn baidu_read_share(
     cookie: &str,
     source_url: &str,
-    target_folder_ref: &str,
-    title: &str,
-) -> Result<ProviderTransferResult, BackendClientError> {
+) -> Result<BaiduShareContext, BackendClientError> {
     if cookie.trim().is_empty() {
         return Err(backend_error(
             "baidu_auth",
@@ -299,11 +315,6 @@ pub async fn transfer_baidu_share(
         .ok_or_else(|| backend_error("baidu_parse", -3, "无法识别百度分享链接"))?;
     let surl_verify = surl.strip_prefix('1').unwrap_or(&surl).to_string();
     let pwd = extract_query_param(source_url, "pwd").unwrap_or_default();
-    let share_pwd = if pwd.len() >= 4 {
-        pwd.clone()
-    } else {
-        generated_passcode()
-    };
     let mut session_cookie = cookie.trim().to_string();
     let mut verified_sekey = String::new();
 
@@ -407,7 +418,97 @@ pub async fn transfer_baidu_share(
         return Err(backend_error("baidu_wxlist", 1002, message));
     };
 
-    let file_list = share_list.file_list;
+    Ok(BaiduShareContext {
+        surl,
+        session_cookie,
+        file_list: share_list.file_list,
+        shareid: share_list.shareid,
+        uk: share_list.uk,
+        sekey: share_list.sekey,
+    })
+}
+
+/// 用百度网盘里已有的文件（fs_id 列表）创建永久分享，返回带 `?pwd=` 的规范分享链接。
+/// `bdstoken` 由调用方经 [`baidu_get_bdstoken`] 获取；`share_pwd` 为 4 位提取码。
+pub async fn baidu_create_share(
+    session_cookie: &str,
+    bdstoken: &str,
+    share_fids: &[String],
+    share_pwd: &str,
+) -> Result<String, BackendClientError> {
+    let pset_url = url_with_params(
+        "https://pan.baidu.com/share/pset",
+        &[
+            ("channel", "chunlei".to_string()),
+            ("bdstoken", bdstoken.to_string()),
+            ("clienttype", "0".to_string()),
+            ("app_id", "250528".to_string()),
+            ("web", "1".to_string()),
+        ],
+    );
+    let pset_form = form_encode_pairs(&[
+        (
+            "fid_list",
+            serde_json::to_string(&share_fids).unwrap_or_else(|_| "[]".to_string()),
+        ),
+        ("schannel", "4".to_string()),
+        ("channel_list", "[]".to_string()),
+        ("period", "0".to_string()),
+        ("public", "0".to_string()),
+        ("pwd", share_pwd.to_string()),
+        ("is_knowledge", "0".to_string()),
+        ("eflag_disable", "true".to_string()),
+        ("linkOrQrcode", "link".to_string()),
+    ]);
+    let share_response = run_http_form_request(
+        "POST",
+        &pset_url,
+        &baidu_form_headers(session_cookie, "https://pan.baidu.com/disk/home"),
+        Some(&pset_form),
+        "baidu_share",
+        30,
+    )
+    .await?;
+    if share_response
+        .get("errno")
+        .and_then(Value::as_i64)
+        .unwrap_or(-1)
+        != 0
+    {
+        return Err(backend_error("baidu_share", -4, "百度创建新分享链接失败"));
+    }
+    let link = as_string(share_response.get("link"))
+        .if_empty_then(|| as_string(share_response.get("shorturl")));
+    if link.is_empty() {
+        return Err(backend_error("baidu_share", -4, "百度未返回新分享链接"));
+    }
+
+    Ok(normalize_baidu_share_url(&link, share_pwd))
+}
+
+/// 转存百度分享链接到指定目录，并生成新的百度分享链接。
+pub async fn transfer_baidu_share(
+    cookie: &str,
+    source_url: &str,
+    target_folder_ref: &str,
+    title: &str,
+) -> Result<ProviderTransferResult, BackendClientError> {
+    let share = baidu_read_share(cookie, source_url).await?;
+    let pwd = extract_query_param(source_url, "pwd").unwrap_or_default();
+    let share_pwd = if pwd.len() >= 4 {
+        pwd
+    } else {
+        generated_passcode()
+    };
+    let BaiduShareContext {
+        surl,
+        session_cookie,
+        file_list,
+        shareid,
+        uk,
+        sekey,
+    } = share;
+
     let fsids = file_list
         .iter()
         .filter_map(|item| item.get("fs_id").cloned())
@@ -428,9 +529,6 @@ pub async fn transfer_baidu_share(
         return Err(backend_error("baidu_wxlist", -4, "百度分享文件标识不完整"));
     }
 
-    let shareid = share_list.shareid;
-    let uk = share_list.uk;
-    let sekey = share_list.sekey;
     let target_path = crate::providers::normalize_baidu_folder_ref(target_folder_ref);
     // 使用标准 Web 端（chunlei）转存接口：它会真正把文件保存到 path 指定目录。
     let bdstoken = baidu_get_bdstoken(&session_cookie).await?;
@@ -511,55 +609,10 @@ pub async fn transfer_baidu_share(
         ));
     }
 
-    let pset_url = url_with_params(
-        "https://pan.baidu.com/share/pset",
-        &[
-            ("channel", "chunlei".to_string()),
-            ("bdstoken", bdstoken),
-            ("clienttype", "0".to_string()),
-            ("app_id", "250528".to_string()),
-            ("web", "1".to_string()),
-        ],
-    );
-    let pset_form = form_encode_pairs(&[
-        (
-            "fid_list",
-            serde_json::to_string(&share_fids).unwrap_or_else(|_| "[]".to_string()),
-        ),
-        ("schannel", "4".to_string()),
-        ("channel_list", "[]".to_string()),
-        ("period", "0".to_string()),
-        ("public", "0".to_string()),
-        ("pwd", share_pwd.clone()),
-        ("is_knowledge", "0".to_string()),
-        ("eflag_disable", "true".to_string()),
-        ("linkOrQrcode", "link".to_string()),
-    ]);
-    let share_response = run_http_form_request(
-        "POST",
-        &pset_url,
-        &baidu_form_headers(&session_cookie, "https://pan.baidu.com/disk/home"),
-        Some(&pset_form),
-        "baidu_share",
-        30,
-    )
-    .await?;
-    if share_response
-        .get("errno")
-        .and_then(Value::as_i64)
-        .unwrap_or(-1)
-        != 0
-    {
-        return Err(backend_error("baidu_share", -4, "百度创建新分享链接失败"));
-    }
-    let link = as_string(share_response.get("link"))
-        .if_empty_then(|| as_string(share_response.get("shorturl")));
-    if link.is_empty() {
-        return Err(backend_error("baidu_share", -4, "百度未返回新分享链接"));
-    }
+    let share_url = baidu_create_share(&session_cookie, &bdstoken, &share_fids, &share_pwd).await?;
 
     Ok(ProviderTransferResult {
-        share_url: normalize_baidu_share_url(&link, &share_pwd),
+        share_url,
         saved_fids: share_fids,
         title: title.trim().to_string(),
     })

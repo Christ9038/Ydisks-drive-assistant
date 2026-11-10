@@ -2,11 +2,13 @@
 //!
 //! 汇总三个网盘（夸克 / 百度 / 迅雷）的转存与目录浏览入口，并提供
 //! 统一的目录引用归一化工具。各平台具体业务逻辑见 `quark` / `baidu` / `xunlei`，
-//! 目录浏览见 `folders`。
+//! 目录浏览见 `folders`；分享读取 / 创建见 `share`；自己网盘的文件列举见 `files`。
 
 pub mod baidu;
+pub mod files;
 pub mod folders;
 pub mod quark;
+pub mod share;
 pub mod xunlei;
 
 use crate::error::{backend_error, BackendClientError};

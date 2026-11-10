@@ -47,9 +47,11 @@ pub(crate) struct XunleiLoginSession {
     device_id: String,
 }
 
+/// 迅雷登录凭证（access/refresh token、设备信息等）。字段对下游不透明，用
+/// [`normalize_xunlei_credential`] 从存储串解析，用 [`xunlei_credential_to_storage`] 序列化回存储串。
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct XunleiCredential {
+pub struct XunleiCredential {
     token_type: String,
     access_token: String,
     refresh_token: String,
@@ -319,7 +321,7 @@ fn legacy_xunlei_credential(access_token: &str) -> XunleiCredential {
 }
 
 /// 将迅雷凭证序列化为 `xunlei:token_json:{json}` 存储串；序列化失败报 `xunlei_auth` 错误。
-pub(crate) fn xunlei_credential_to_storage(
+pub fn xunlei_credential_to_storage(
     credential: &XunleiCredential,
 ) -> Result<String, BackendClientError> {
     serde_json::to_string(credential)
@@ -328,7 +330,7 @@ pub(crate) fn xunlei_credential_to_storage(
 }
 
 /// 解析存储串为迅雷凭证：支持 `xunlei:token_json:` 新格式与裸 token 旧格式；校验 access_token 与 client_id，缺失字段用默认值补齐。
-pub(crate) fn normalize_xunlei_credential(
+pub fn normalize_xunlei_credential(
     credential: &str,
 ) -> Result<XunleiCredential, BackendClientError> {
     let trimmed = credential.trim();
@@ -871,7 +873,7 @@ async fn xunlei_json_request(
 }
 
 /// 执行迅雷带鉴权的 GET 请求：重试与自动刷新逻辑同 `xunlei_json_request`，用于只读接口。
-pub(crate) async fn xunlei_json_get(
+pub async fn xunlei_json_get(
     credential: &mut XunleiCredential,
     url: &str,
     stage: &str,
@@ -911,7 +913,7 @@ pub(crate) async fn xunlei_json_get(
 }
 
 /// 校验迅雷凭证能否访问云盘目录：依次尝试凭证自带 api_base 与默认 base，401/403 提示重新登录，成功返回可用 api_base。
-pub(crate) async fn xunlei_validate_drive_access(
+pub async fn xunlei_validate_drive_access(
     credential: &mut XunleiCredential,
 ) -> Result<String, BackendClientError> {
     let params = [
@@ -994,6 +996,67 @@ pub(crate) async fn xunlei_account_info(
     })
 }
 
+/// 浏览迅雷分享根目录：返回接口原始数据（`files` 文件列表、`pass_code_token` 等），转存与链接检测共用。
+pub async fn xunlei_browse_share(
+    credential: &mut XunleiCredential,
+    share_id: &str,
+    pass_code: &str,
+) -> Result<Value, BackendClientError> {
+    let browse_url = url_with_params(
+        "https://api-pan.xunlei.com/drive/v1/share",
+        &[
+            ("share_id", share_id.to_string()),
+            ("pass_code", pass_code.to_string()),
+            ("limit", "100".to_string()),
+            ("scene", "NORMAL".to_string()),
+            ("order", "DEFAULT_ORDER".to_string()),
+        ],
+    );
+    xunlei_json_request(credential, "GET", &browse_url, None, "xunlei_share", 30).await
+}
+
+/// 用迅雷云盘里已有的文件 ID 创建带随机提取码的分享，返回带 `pwd=` 的分享链接。
+pub async fn xunlei_create_share(
+    credential: &mut XunleiCredential,
+    file_ids: &[String],
+) -> Result<String, BackendClientError> {
+    let new_pwd = generated_passcode();
+    let share_body = serde_json::json!({
+        "file_ids": file_ids,
+        "share_to": "copy",
+        "params": {
+            "passcode": new_pwd,
+            "WithPassCodeInLink": "true"
+        }
+    });
+    let share = xunlei_json_request(
+        credential,
+        "POST",
+        "https://api-pan.xunlei.com/drive/v1/share",
+        Some(&share_body),
+        "xunlei_share_create",
+        30,
+    )
+    .await?;
+    let mut share_url = as_string(share.get("share_url"));
+    if share_url.is_empty() {
+        return Err(backend_error(
+            "xunlei_share_create",
+            -4,
+            "迅雷未返回新分享链接",
+        ));
+    }
+    if !share_url.contains("pwd=") {
+        share_url.push_str(if share_url.contains('?') {
+            "&pwd="
+        } else {
+            "?pwd="
+        });
+        share_url.push_str(&new_pwd);
+    }
+    Ok(share_url)
+}
+
 /// 转存迅雷分享到目标目录并创建新分享：浏览分享取文件 → 直接指定 parent_id 提交转存任务并轮询 → 用已转存文件创建带提取码的新分享。
 ///
 /// 全流程统一走 `api-pan.xunlei.com/drive/v1`（与 alist `thunder` 驱动及列文件接口一致），
@@ -1008,25 +1071,7 @@ pub(crate) async fn transfer_xunlei_share(
     let share_id = extract_xunlei_share_id(source_url)
         .ok_or_else(|| backend_error("xunlei_parse", -3, "无法识别迅雷分享链接"))?;
     let pass_code = extract_query_param(source_url, "pwd").unwrap_or_default();
-    let browse_url = url_with_params(
-        "https://api-pan.xunlei.com/drive/v1/share",
-        &[
-            ("share_id", share_id.clone()),
-            ("pass_code", pass_code),
-            ("limit", "100".to_string()),
-            ("scene", "NORMAL".to_string()),
-            ("order", "DEFAULT_ORDER".to_string()),
-        ],
-    );
-    let browse = xunlei_json_request(
-        &mut credential,
-        "GET",
-        &browse_url,
-        None,
-        "xunlei_share",
-        30,
-    )
-    .await?;
+    let browse = xunlei_browse_share(&mut credential, &share_id, &pass_code).await?;
     let pass_code_token = as_string(browse.get("pass_code_token"));
     let file_ids = browse
         .get("files")
@@ -1125,40 +1170,7 @@ pub(crate) async fn transfer_xunlei_share(
         ));
     }
 
-    let new_pwd = generated_passcode();
-    let share_body = serde_json::json!({
-        "file_ids": saved_ids.clone(),
-        "share_to": "copy",
-        "params": {
-            "passcode": new_pwd,
-            "WithPassCodeInLink": "true"
-        }
-    });
-    let share = xunlei_json_request(
-        &mut credential,
-        "POST",
-        "https://api-pan.xunlei.com/drive/v1/share",
-        Some(&share_body),
-        "xunlei_share_create",
-        30,
-    )
-    .await?;
-    let mut share_url = as_string(share.get("share_url"));
-    if share_url.is_empty() {
-        return Err(backend_error(
-            "xunlei_share_create",
-            -4,
-            "迅雷未返回新分享链接",
-        ));
-    }
-    if !share_url.contains("pwd=") {
-        share_url.push_str(if share_url.contains('?') {
-            "&pwd="
-        } else {
-            "?pwd="
-        });
-        share_url.push_str(&new_pwd);
-    }
+    let share_url = xunlei_create_share(&mut credential, &saved_ids).await?;
 
     Ok(ProviderTransferResult {
         share_url,

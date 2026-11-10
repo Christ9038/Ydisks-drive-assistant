@@ -8,6 +8,7 @@ use std::{
 
 use tokio::sync::Mutex;
 
+/// 按键（平台或「平台:操作」）预留请求启动时隙的限流器，作为 Tauri 托管状态全局共享。
 #[derive(Clone, Default)]
 pub struct TransferRateLimiter {
     next_allowed: Arc<Mutex<HashMap<String, Instant>>>,
@@ -18,6 +19,12 @@ impl TransferRateLimiter {
     pub async fn wait(&self, provider: &str, interval_seconds: u64) {
         self.wait_for(provider, Duration::from_secs(interval_seconds.max(3)))
             .await;
+    }
+
+    /// 为任意限流键预留一个启动时隙（不设下限）。扩展功能用自己的键（如 `quark:rename`）与间隔，
+    /// 也可复用平台键（如 `quark`）与转存共享节奏。
+    pub async fn wait_interval(&self, key: &str, interval: Duration) {
+        self.wait_for(key, interval).await;
     }
 
     async fn wait_for(&self, provider: &str, interval: Duration) {
@@ -54,6 +61,25 @@ mod tests {
 
         let start = Instant::now();
         limiter.wait_for("quark", Duration::from_millis(40)).await;
+        assert!(start.elapsed() >= Duration::from_millis(30));
+    }
+
+    #[tokio::test]
+    async fn wait_interval_keys_are_independent_from_provider_keys() {
+        let limiter = TransferRateLimiter::default();
+        limiter
+            .wait_interval("quark:rename", Duration::from_millis(40))
+            .await;
+        let before_transfer = Instant::now();
+        limiter
+            .wait_interval("quark", Duration::from_millis(40))
+            .await;
+        assert!(before_transfer.elapsed() < Duration::from_millis(30));
+
+        let start = Instant::now();
+        limiter
+            .wait_interval("quark:rename", Duration::from_millis(40))
+            .await;
         assert!(start.elapsed() >= Duration::from_millis(30));
     }
 }

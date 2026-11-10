@@ -243,3 +243,32 @@ pub struct ProviderFolderItem {
     pub parent_ref: String,
     pub is_dir: bool,
 }
+
+/// 网盘里的一个文件或文件夹：分享里的内容，或自己网盘某个目录下的条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderFileEntry {
+    /// 平台文件 ID（夸克 `fid` / 百度 `fs_id` / 迅雷 `id`），建分享时使用。
+    pub id: String,
+    /// 文件名。
+    pub name: String,
+    /// 是否为文件夹。
+    pub is_dir: bool,
+    /// 字节数；文件夹或平台未返回时为 0。
+    pub size: u64,
+    /// 自己网盘里的文件夹可继续浏览的目录引用（与 [`ProviderFolderItem::folder_ref`] 同格式）；
+    /// 文件或分享里的条目为 `None`。
+    pub folder_ref: Option<String>,
+}
+
+/// 读取一个分享链接的结果，供链接检测使用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareInspection {
+    /// 所属平台。
+    pub provider: Provider,
+    /// 分享标题：平台未单独返回时取第一个条目的文件名。
+    pub title: String,
+    /// 分享根目录下的条目。
+    pub entries: Vec<ProviderFileEntry>,
+}

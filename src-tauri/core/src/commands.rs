@@ -15,8 +15,9 @@ use crate::backend::links::{
     create_original_link, create_short_link,
 };
 use crate::db::{
-    account_repo, batch_repo,
+    account_repo, batch_repo, load_account_credential,
     models::{AccountMetadata, AccountRow, AccountView},
+    provider_from_db,
     settings_repo::{self, BusinessSettings, TransferIntervals},
 };
 use crate::error::{backend_error, BackendClientError};
@@ -35,32 +36,6 @@ where
     T: Send + 'static,
 {
     crate::db::with_connection(app, stage, f).await
-}
-
-fn provider_from_db(value: &str) -> Result<Provider, BackendClientError> {
-    match value {
-        "quark" => Ok(Provider::Quark),
-        "baidu" => Ok(Provider::Baidu),
-        "xunlei" => Ok(Provider::Xunlei),
-        _ => Err(backend_error("provider", -3, "账号平台无效")),
-    }
-}
-
-async fn load_account_credential(
-    app: &AppHandle,
-    account_id: String,
-) -> Result<(Provider, String), BackendClientError> {
-    let account = with_db(app, "db", move |conn| {
-        account_repo::find_account(conn, &account_id)?
-            .ok_or_else(|| backend_error("db", -3, "账号不存在"))
-    })
-    .await?;
-    let provider = provider_from_db(&account.provider)?;
-    let credential = account
-        .credential
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| backend_error("auth", 1002, "账号缺少登录态，请重新登录"))?;
-    Ok((provider, credential))
 }
 
 async fn stored_api_key(app: &AppHandle) -> Result<String, BackendClientError> {

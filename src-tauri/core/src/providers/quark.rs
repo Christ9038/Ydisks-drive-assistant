@@ -335,7 +335,7 @@ pub fn quark_success(response: Value, stage: &str) -> Result<Value, BackendClien
 }
 
 /// 执行夸克 POST 请求并自动校验响应（`run_quark_json_request` + `quark_success`）。
-async fn quark_post<T: Serialize>(
+pub async fn quark_post<T: Serialize>(
     cookie: &str,
     url: &str,
     body: &T,
@@ -348,11 +348,7 @@ async fn quark_post<T: Serialize>(
 }
 
 /// 执行夸克 GET 请求并自动校验响应（`run_quark_json_request` + `quark_success`）。
-pub(crate) async fn quark_get(
-    cookie: &str,
-    url: &str,
-    stage: &str,
-) -> Result<Value, BackendClientError> {
+pub async fn quark_get(cookie: &str, url: &str, stage: &str) -> Result<Value, BackendClientError> {
     quark_success(
         run_quark_json_request(cookie, "GET", url, None::<&serde_json::Value>, stage).await?,
         stage,
@@ -360,7 +356,7 @@ pub(crate) async fn quark_get(
 }
 
 /// 用 pwd_id + 提取码换取夸克分享的 stoken，后续浏览与转存都需要它；未返回时报 `quark_token` 错误。
-async fn quark_get_stoken(
+pub async fn quark_get_stoken(
     cookie: &str,
     pwd_id: &str,
     passcode: &str,
@@ -388,7 +384,7 @@ async fn quark_get_stoken(
 }
 
 /// 分页拉取夸克分享详情一页（每页 50 条），返回文件列表与是否还有下一页的标记。
-async fn quark_detail_page(
+pub async fn quark_detail_page(
     cookie: &str,
     pwd_id: &str,
     stoken: &str,
@@ -442,7 +438,7 @@ async fn quark_detail_page(
 }
 
 /// 翻页拉取夸克分享下的全部文件并合并返回；分享为空时报 `quark_detail` 错误。
-async fn quark_share_items(
+pub async fn quark_share_items(
     cookie: &str,
     pwd_id: &str,
     stoken: &str,
@@ -468,7 +464,7 @@ async fn quark_share_items(
 }
 
 /// 轮询夸克异步任务（转存 / 创建分享）直到完成，最多等待 60 秒，超时报 `stage` 错误。
-async fn quark_poll_task(
+pub async fn quark_poll_task(
     cookie: &str,
     task_id: &str,
     stage: &str,
@@ -564,7 +560,7 @@ async fn quark_save_share(
 }
 
 /// 用已转存的文件创建新的夸克分享：先建分享任务拿到 share_id，再设置提取码并返回 share_url。
-async fn quark_create_share(
+pub async fn quark_create_share(
     cookie: &str,
     saved_fids: &[String],
     title: &str,
