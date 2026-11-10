@@ -1,0 +1,33 @@
+[package]
+name = "ydisks-core"
+version = "1.0.0"
+description = "Ydisks批量转存助手核心库：业务模块 + 可扩展的 Tauri 装配 API"
+authors = ["Ydisks"]
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "ydisks_core"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+cookie = "0.18"
+log = "0.4"
+md5 = "0.7"
+open = "5"
+qrcode = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = { version = "2", features = [] }
+tauri-plugin-log = { version = "2", features = ["tracing"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+pretty_assertions = "1"
+dirs = "5"

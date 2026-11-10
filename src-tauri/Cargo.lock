@@ -5548,7 +5548,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
 
 [[package]]
-name = "ydisks-transfer-assistant"
+name = "ydisks-core"
 version = "1.0.0"
 dependencies = [
  "chrono",
@@ -5565,12 +5565,22 @@ dependencies = [
  "serde_json",
  "sha1",
  "tauri",
- "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-log",
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ydisks-transfer-assistant"
+version = "1.0.0"
+dependencies = [
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-log",
+ "ydisks-core",
 ]
 
 [[package]]
