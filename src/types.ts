@@ -14,11 +14,16 @@ export type TaskStatus =
   | 'waiting_retry'
   | 'done';
 
-export type PageKey =
+/** 内置页面键。 */
+export type CorePageKey =
   | 'tasks'
   | 'status'
   | 'history'
   | 'settings';
+
+/** 页面键：内置页面或扩展页面（`string & {}` 保留内置键的自动补全）。 */
+// eslint-disable-next-line @typescript-eslint/ban-types
+export type PageKey = CorePageKey | (string & {});
 
 export interface ProviderAccount {
   id: string;

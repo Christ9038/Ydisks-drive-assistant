@@ -2,7 +2,7 @@
 //!
 //! `ProviderAccountsPanel` 与 `ProviderCard` 为设置页内部子组件，仅在此使用。
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Archive, ShieldCheck, Trash2 } from 'lucide-react';
 
 import { minimumTransferIntervalSeconds, providerKeys, providerLabels } from '../lib/constants';
@@ -33,6 +33,7 @@ export function SettingsPage({
   onThemeModeChange,
   onTransferIntervalChange,
   onOpenLogDir,
+  extraSections,
 }: {
   apiError: string;
   apiStatusLabel: string;
@@ -54,6 +55,8 @@ export function SettingsPage({
   onThemeModeChange: (mode: ThemeMode) => void;
   onTransferIntervalChange: (provider: ProviderKey, seconds: number) => void;
   onOpenLogDir: () => void;
+  /** 扩展注入的设置面板，渲染在内置面板之后。 */
+  extraSections?: ReactNode;
 }) {
   return (
     <div className="stack">
@@ -152,6 +155,7 @@ export function SettingsPage({
             </button>
           </div>
         </section>
+        {extraSections}
       </div>
     </div>
   );

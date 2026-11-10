@@ -9,8 +9,11 @@ import {
   XCircle,
 } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { PageKey, ProviderAccount, ProviderKey, ProviderStatus } from './types';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { CorePageKey, PageKey, ProviderAccount, ProviderKey, ProviderStatus } from './types';
+import { AppContext, type AppContextValue } from './AppContext';
+import { liteExtensions, type AppExtensions } from './extensions';
 import {
   providerAccountsStorageKey,
   defaultTransferIntervals,
@@ -78,9 +81,11 @@ import type {
   TransferIntervalSettings,
 } from './lib/types';
 
-const primaryPages: PageKey[] = ['tasks', 'status', 'history'];
+const corePrimaryPages: CorePageKey[] = ['tasks', 'status', 'history'];
 
-const pageMeta: Record<PageKey, { label: string; icon: typeof KeyRound }> = {
+type PageMetaEntry = { label: string; icon: LucideIcon };
+
+const corePageMeta: Record<CorePageKey, PageMetaEntry> = {
   tasks: { label: '任务', icon: FileInput },
   status: { label: '状态', icon: ListChecks },
   history: { label: '历史记录', icon: History },
@@ -106,7 +111,7 @@ const apiConnectionTones: Record<ApiConnectionStatus, 'success' | 'warning' | 'd
 /**
  * 桌面助手入口：UI 负责展示与任务操作，后台资产和链接创建优先交给 Rust 侧。
  */
-function App() {
+function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {}) {
   const [activePage, setActivePage] = useState<PageKey>('tasks');
   const [dedupeEnabled, setDedupeEnabled] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -138,7 +143,25 @@ function App() {
   const apiStatusLabel = hasApiKey ? apiConnectionLabels[apiConnectionStatus] : '未连接';
   const apiStatusTone = hasApiKey ? apiConnectionTones[apiConnectionStatus] : 'danger';
   const apiStatusTitle = apiConnectionStatus === 'failed' && apiError ? apiError : undefined;
-  const currentMeta = pageMeta[activePage];
+  const extensionPages = useMemo(() => extensions.pages ?? [], [extensions.pages]);
+  // 导航：内置主导航在前，扩展 primary 页紧随其后；footer 扩展页排在设置按钮之前。
+  const navPages = useMemo(() => {
+    const byOrder = (a: { order?: number }, b: { order?: number }) => (a.order ?? 0) - (b.order ?? 0);
+    const extensionNav = (placement: 'primary' | 'footer') => extensionPages
+      .filter((entry) => (entry.placement ?? 'primary') === placement)
+      .sort(byOrder)
+      .map((entry): { key: PageKey } & PageMetaEntry => ({ key: entry.key, label: entry.label, icon: entry.icon }));
+    return {
+      primary: [
+        ...corePrimaryPages.map((key) => ({ key: key as PageKey, ...corePageMeta[key] })),
+        ...extensionNav('primary'),
+      ],
+      footer: extensionNav('footer'),
+    };
+  }, [extensionPages]);
+  const currentMeta: PageMetaEntry = corePageMeta[activePage as CorePageKey]
+    ?? extensionPages.find((entry) => entry.key === activePage)
+    ?? corePageMeta.tasks;
   const connectedAccountCount = providerAccounts.filter(isProviderAccountUsable).length;
 
   // 启动时从 SQLite 加载账号；若 DB 为空且 localStorage 仍有旧数据则一次性迁移。
@@ -245,18 +268,19 @@ function App() {
     };
   }, []);
 
-  const selectPage = (pageKey: PageKey) => {
+  // 以下三个回调只触及 state setter，保持引用稳定，供 AppContext 使用而不引发无谓重渲染。
+  const selectPage = useCallback((pageKey: PageKey) => {
     setActivePage(pageKey);
     setSidebarOpen(false);
-  };
+  }, []);
 
-  const requestConfirm = (state: ConfirmState) => {
+  const requestConfirm = useCallback((state: ConfirmState) => {
     setConfirmState(state);
-  };
+  }, []);
 
-  const updateProviderAccount = (accountId: string, updater: (account: ProviderAccount) => ProviderAccount) => {
+  const updateProviderAccount = useCallback((accountId: string, updater: (account: ProviderAccount) => ProviderAccount) => {
     setProviderAccounts((current) => current.map((account) => account.id === accountId ? updater(account) : account));
-  };
+  }, []);
 
   const updateTransferInterval = (provider: ProviderKey, seconds: number) => {
     const previous = transferIntervals;
@@ -306,6 +330,23 @@ function App() {
     syncQuotaFromBackend,
     availableShortLinks: Math.max(quotaState.maxLinks - quotaState.usedLinks, 0),
   });
+
+  // createBatch 每次渲染都会重建（闭包了最新状态）；通过 ref 转发给稳定包装，避免上下文值抖动。
+  const createBatchRef = useRef(createBatch);
+  createBatchRef.current = createBatch;
+  const createBatchStable = useCallback((draft: Parameters<typeof createBatch>[0]) => createBatchRef.current(draft), []);
+
+  const appContextValue = useMemo<AppContextValue>(() => ({
+    providerAccounts,
+    updateProviderAccount,
+    batches,
+    createBatch: createBatchStable,
+    hasApiKey,
+    themeMode,
+    setToast,
+    requestConfirm,
+    navigate: selectPage,
+  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage]);
 
   const clearApiKey = () => {
     requestConfirm({
@@ -610,13 +651,19 @@ function App() {
             onThemeModeChange={setThemeMode}
             onTransferIntervalChange={updateTransferInterval}
             onOpenLogDir={openLogDir}
+            extraSections={(extensions.settingsSections ?? []).map((section) => (
+              <Fragment key={section.key}>{section.render()}</Fragment>
+            ))}
           />
         );
+      default:
+        return extensionPages.find((entry) => entry.key === activePage)?.render() ?? null;
     }
-  }, [activePage, apiError, apiKey, apiStatusLabel, apiStatusTitle, apiStatusTone, batches, connectedAccountCount, dedupeEnabled, domainOptions, hasApiKey, histories, providerAccounts, quotaState, shortlinkOptions, themeMode, transferIntervals, ydisksAccounts]);
+  }, [extensionPages, extensions.settingsSections, activePage, apiError, apiKey, apiStatusLabel, apiStatusTitle, apiStatusTone, batches, connectedAccountCount, dedupeEnabled, domainOptions, hasApiKey, histories, providerAccounts, quotaState, shortlinkOptions, themeMode, transferIntervals, ydisksAccounts]);
 
 
   return (
+    <AppContext.Provider value={appContextValue}>
     <div className={`app-shell ${sidebarOpen ? 'is-sidebar-open' : ''}`}>
       <button
         aria-label="关闭导航菜单"
@@ -627,11 +674,11 @@ function App() {
       <aside className="sidebar">
         <div className="brand-block">
           <div className="brand-mark">
-            <img src="/icon.png" alt="Ydisks批量转存助手" />
+            <img src={extensions.brand?.logo ?? '/icon.png'} alt={extensions.brand?.title ?? 'Ydisks批量转存助手'} />
           </div>
           <div>
-            <div className="brand-title">Ydisks批量转存助手</div>
-            <div className="brand-subtitle">ASSISTANT</div>
+            <div className="brand-title">{extensions.brand?.title ?? 'Ydisks批量转存助手'}</div>
+            <div className="brand-subtitle">{extensions.brand?.subtitle ?? 'ASSISTANT'}</div>
           </div>
           <button className="mobile-close-button" type="button" aria-label="关闭导航菜单" onClick={() => setSidebarOpen(false)}>
             <XCircle size={18} />
@@ -639,24 +686,31 @@ function App() {
         </div>
 
         <nav className="nav-list" aria-label="主导航">
-          {primaryPages.map((pageKey) => {
-            const Icon = pageMeta[pageKey].icon;
-            const selected = pageKey === activePage;
-            return (
-              <button
-                key={pageKey}
-                className={`nav-item ${selected ? 'is-active' : ''}`}
-                type="button"
-                onClick={() => selectPage(pageKey)}
-              >
-                <Icon size={19} />
-                <span>{pageMeta[pageKey].label}</span>
-              </button>
-            );
-          })}
+          {navPages.primary.map(({ key: pageKey, icon: Icon, label }) => (
+            <button
+              key={pageKey}
+              className={`nav-item ${pageKey === activePage ? 'is-active' : ''}`}
+              type="button"
+              onClick={() => selectPage(pageKey)}
+            >
+              <Icon size={19} />
+              <span>{label}</span>
+            </button>
+          ))}
         </nav>
 
         <div className="sidebar-footer">
+          {navPages.footer.map(({ key: pageKey, icon: Icon, label }) => (
+            <button
+              key={pageKey}
+              className={`settings-nav-button ${pageKey === activePage ? 'is-active' : ''}`}
+              type="button"
+              onClick={() => selectPage(pageKey)}
+            >
+              <Icon size={18} />
+              {label}
+            </button>
+          ))}
           <button
             className={`settings-nav-button ${activePage === 'settings' ? 'is-active' : ''}`}
             type="button"
@@ -776,6 +830,7 @@ function App() {
         />
       ) : null}
     </div>
+    </AppContext.Provider>
   );
 }
 
