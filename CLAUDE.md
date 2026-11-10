@@ -17,8 +17,8 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
 | Web build | `npm run build` — runs `tsc && vite build`, outputs to `dist/` |
 | Desktop build (macOS app) | `npm run tauri:build -- --bundles app` — builds release `.app` |
 | Frontend tests | `npm test` — runs Vitest once (`npm run test:watch` to watch) |
-| Backend tests | `cargo test` (run in `src-tauri/`) — unit + ignored live tests |
-| Backend check | `cargo check` / `cargo build` (run in `src-tauri/`) |
+| Backend tests | `cargo test --workspace` (run in `src-tauri/`) — unit + ignored live tests |
+| Backend check | `cargo check --workspace` / `cargo build` (run in `src-tauri/`; needs `dist/` from `npm run build` first) |
 
 **Note:** The frontend depends on Tauri APIs (`@tauri-apps/api/core`). Business features only work inside the desktop runtime. Browser dev never persists business data; `localStorage` is reserved for theme preference and one-time legacy migration reads.
 
@@ -75,9 +75,11 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
 - Event `provider-login-complete` is listened to for async login completion from popup windows.
 - Event `xunlei-review-complete` is listened to by `useXunleiLogin` for automatic resumption after Xunlei secondary verification (creditKey auto-filled → window closed → login retried).
 
-### Backend (`src-tauri/src/`)
+### Backend (`src-tauri/core/src/`)
 
-Modular Rust backend. `lib.rs` only wires plugins + `generate_handler!`; all `#[tauri::command]` functions live in `commands.rs` as thin wrappers over business modules. **32 commands** are registered.
+`src-tauri/` is a Cargo **workspace** with two crates: `core/` (`ydisks-core`, a pure library holding all business modules and no `tauri.conf.json`/`build.rs`) and the Lite app crate (`src-tauri/src/main.rs`, which owns `tauri-build` + `generate_context!()`). All paths below are relative to `src-tauri/core/src/`.
+
+Modular Rust backend. `lib.rs` exposes the assembly API (`builder()`, `setup(app)`, `invoke_handler![..extra]` macro — the single source of the core command list); all `#[tauri::command]` functions live in `commands.rs` as thin wrappers over business modules.
 
 Module layout:
 - `commands.rs` — 32 `#[tauri::command]` wrappers + `with_db` helper.
@@ -111,13 +113,21 @@ Module layout:
 - `src-tauri/capabilities/default.json` — `core:default` + `dialog:allow-save`.
 - Dev server port is fixed at `5178` (`vite.config.ts`).
 
+## Lite / Pro extension contract
+
+This repo is the open-source **Lite** edition. A separate private **Pro** repo consumes it as a git submodule and extends it — the dependency is one-way (Pro → Lite); **never put Pro code, stubs or feature flags in this repo.** The extension surface below is a **public API**: keep it backward compatible, or bump it deliberately and tell downstream.
+
+- **Rust:** a downstream binary calls `ydisks_core::builder()` → `.setup(|app| { ydisks_core::setup(app)?; …own init… })` → `.invoke_handler(ydisks_core::invoke_handler![own::cmd, …])` → `.run(generate_context!())`. `setup`/`invoke_handler` can only be set once in Tauri, hence the macro. A downstream app crate must also list `tauri-plugin-dialog` / `tauri-plugin-log` as **direct** dependencies (tauri-build only discovers plugin permissions from direct deps). Downstream data belongs in its own SQLite file, not `ydisks.db` (don't share `user_version`).
+- **Frontend:** `<App extensions={…} />` accepts `AppExtensions` (`pages`, `settingsSections`, `brand`); extension pages call `useAppContext()` for accounts / batches / `createBatch` / `setToast` / `requestConfirm` / `navigate`. `PageKey` is `CorePageKey | string`. The context deliberately never exposes the API Key. Stable import surface for downstream: `App`, `extensions.ts`, `AppContext.tsx`, `components/{ui,modals,tables}`, `lib/{bridge,format,guards,types}`.
+- Front-end JS ships inside the binary and is extractable — downstream keeps its core algorithms in Rust.
+
 ## Important Code Patterns
 
 ### Adding a new Tauri command
 
-1. Implement the business logic in the appropriate module under `src-tauri/src/` (e.g. `providers/`, `backend/`, `db/`).
-2. Add a thin `#[tauri::command]` wrapper in `src-tauri/src/commands.rs`.
-3. Register it in the `tauri::generate_handler![...]` list in `lib.rs` `run()`.
+1. Implement the business logic in the appropriate module under `src-tauri/core/src/` (e.g. `providers/`, `backend/`, `db/`).
+2. Add a thin `#[tauri::command]` wrapper in `src-tauri/core/src/commands.rs`.
+3. Register it in the `invoke_handler!` macro list in `core/src/lib.rs` (this is the only command list; the app crate calls `ydisks_core::invoke_handler![]`).
 4. In frontend, define the Rust return type (prefix `Rust`, e.g. `RustQuarkTransferResult`) in `src/lib/types.ts`.
 5. Call via `invoke<Type>('command_name', { args })` inside an `isTauriRuntime()` guard; format errors with `formatBackendError()`.
 
@@ -162,9 +172,10 @@ All UI state is local React state in `App.tsx`. No external state library. Data 
 | Shared types | `src/types.ts`, `src/lib/types.ts` |
 | Frontend tests | `src/lib/__tests__/`, `src/__tests__/`, `src/test/setup.ts` |
 | Styles | `src/styles.css` |
-| Rust lib entry | `src-tauri/src/lib.rs` |
-| Rust commands | `src-tauri/src/commands.rs` |
-| Rust main | `src-tauri/src/main.rs` |
+| Rust core lib entry (assembly API) | `src-tauri/core/src/lib.rs` |
+| Rust commands | `src-tauri/core/src/commands.rs` |
+| Rust main (Lite app) | `src-tauri/src/main.rs` |
+| Frontend extension API | `src/extensions.ts`, `src/AppContext.tsx` |
 | Tauri config | `src-tauri/tauri.conf.json` |
 | Capabilities | `src-tauri/capabilities/default.json` |
 | Cargo manifest | `src-tauri/Cargo.toml` |
