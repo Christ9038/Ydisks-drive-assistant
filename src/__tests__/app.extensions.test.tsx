@@ -64,6 +64,7 @@ function ProbePage() {
       <span data-testid="probe-accounts">{ctx.providerAccounts.length}</span>
       <span data-testid="probe-theme">{ctx.themeMode}</span>
       <span data-testid="probe-key">{String(ctx.hasApiKey)}</span>
+      <span data-testid="probe-backend">{`${ctx.backend.ydisksAccounts.length}/${ctx.backend.shortlinkOptions.length}/${ctx.backend.quota.maxLinks}`}</span>
       <button type="button" onClick={() => ctx.setToast({ message: '来自扩展的提示', tone: 'success' })}>弹出提示</button>
       <button type="button" onClick={() => ctx.navigate('history')}>去历史页</button>
     </div>
@@ -112,6 +113,8 @@ describe('App 扩展点', () => {
     expect(screen.getByTestId('probe-accounts').textContent).toBe('0');
     expect(screen.getByTestId('probe-theme').textContent).toMatch(/light|dark|system/);
     expect(screen.getByTestId('probe-key').textContent).toBe('false');
+    // 未连接后台：资产为空、额度为 0。
+    expect(screen.getByTestId('probe-backend').textContent).toBe('0/0/0');
 
     fireEvent.click(screen.getByRole('button', { name: '弹出提示' }));
     expect(screen.getByRole('status').textContent).toBe('来自扩展的提示');

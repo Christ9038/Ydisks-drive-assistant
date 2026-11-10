@@ -3,7 +3,7 @@
 //! 持有 7 个状态并提供「检测连接」「立即清除 Key」两个处理。检测成功后自动拉取后台资产；
 //! 启动时从 Rust 读取脱敏配置并自动恢复连接。API Key 原值不会进入 React 状态。
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   loadBackendAssets,
@@ -139,19 +139,20 @@ export function useApiConnection(setToast: (toast: ToastState | null) => void): 
    * 仅修改本地 `quotaState`，不访问后台，可高频调用（每次短链创建成功后调用）。
    * 真实额度在 `syncQuotaFromBackend`（一批转存结束后）与线上对齐。
    */
-  const deductQuotaLocally = (count: number) => {
+  const deductQuotaLocally = useCallback((count: number) => {
     if (count <= 0) {
       return;
     }
     setQuotaState((current) => ({ ...current, usedLinks: current.usedLinks + count }));
-  };
+  }, []);
 
   /**
    * 从后台重新拉取额度并覆盖本地 `quotaState`，用于一批转存结束后与线上同步。
    *
    * 失败时静默（保留本地乐观值），避免打扰用户；调用方负责 toast 反馈。
    */
-  const syncQuotaFromBackend = async () => {
+  // 引用稳定（只依赖 hasApiKey），可安全放进 AppContext 的 useMemo 依赖。
+  const syncQuotaFromBackend = useCallback(async () => {
     if (!hasApiKey) {
       return;
     }
@@ -165,7 +166,7 @@ export function useApiConnection(setToast: (toast: ToastState | null) => void): 
     } catch {
       // 静默：保留本地乐观扣减值，不阻断批次流程。
     }
-  };
+  }, [hasApiKey]);
 
   // 启动时只读取 Rust 返回的脱敏配置；API Key 原值不会进入前端。
   const autoDetectApiKeyRef = useRef(false);

@@ -6,8 +6,24 @@ import { createContext, useContext } from 'react';
 
 import type { ConfirmState } from './hooks/useBatchEngine';
 import type { ToastState } from './hooks/useToast';
-import type { BatchDraft, BatchRecord, ThemeMode } from './lib/types';
-import type { PageKey, ProviderAccount } from './types';
+import type { BatchDraft, BatchRecord, DomainOption, QuotaState, ThemeMode, YdisksAccountOption } from './lib/types';
+import type { PageKey, ProviderAccount, ShortLinkTarget } from './types';
+
+/** Ydisks 后台资产与额度（API Key 检测成功后加载；未连接时为空列表 / 零额度）。 */
+export interface BackendContextValue {
+  /** 后台推广账号（含网盘类型名，可用 `providerOfAccountTypeName` 按平台筛选）。 */
+  ydisksAccounts: YdisksAccountOption[];
+  /** 可用短链域名。 */
+  domainOptions: DomainOption[];
+  /** 短链渠道（未填域名，调用方按域名选项补齐）。 */
+  shortlinkOptions: ShortLinkTarget[];
+  /** 短链额度。 */
+  quota: QuotaState;
+  /** 本地乐观扣减已用短链数（创建短链成功后调用）。 */
+  deductQuotaLocally: (count: number) => void;
+  /** 从后台同步真实额度（一批操作结束后调用）。 */
+  syncQuotaFromBackend: () => void;
+}
 
 export interface AppContextValue {
   providerAccounts: ProviderAccount[];
@@ -21,6 +37,8 @@ export interface AppContextValue {
   requestConfirm: (state: ConfirmState) => void;
   /** 切换页面（内置页面键或扩展页面键）。 */
   navigate: (pageKey: PageKey) => void;
+  /** Ydisks 后台资产与额度。 */
+  backend: BackendContextValue;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

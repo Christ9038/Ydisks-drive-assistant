@@ -346,7 +346,16 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     setToast,
     requestConfirm,
     navigate: selectPage,
-  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage]);
+    backend: {
+      ydisksAccounts,
+      domainOptions,
+      shortlinkOptions,
+      quota: quotaState,
+      deductQuotaLocally,
+      syncQuotaFromBackend,
+    },
+  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage,
+    ydisksAccounts, domainOptions, shortlinkOptions, quotaState, deductQuotaLocally, syncQuotaFromBackend]);
 
   const clearApiKey = () => {
     requestConfirm({
