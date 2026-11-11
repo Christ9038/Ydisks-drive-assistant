@@ -27,6 +27,15 @@ export interface SettingsSection {
   render: () => ReactNode;
 }
 
+/**
+ * 全局扩展：不论当前在哪个页面都会渲染（挂在 `AppContext` 内、页面布局之外），
+ * 用于常驻的事件监听、全局提示等。组件自身负责定位，不渲染内容时返回 `null`。
+ */
+export interface GlobalExtension {
+  key: string;
+  render: () => ReactNode;
+}
+
 /** 品牌信息：覆盖侧边栏标题 / 副标题 / 图标。 */
 export interface BrandInfo {
   title: string;
@@ -39,6 +48,8 @@ export interface BrandInfo {
 export interface AppExtensions {
   pages?: ExtensionPage[];
   settingsSections?: SettingsSection[];
+  /** 常驻的全局组件（可选，新增于扩展 API v1.1，旧下游不受影响）。 */
+  globals?: GlobalExtension[];
   brand?: BrandInfo;
 }
 

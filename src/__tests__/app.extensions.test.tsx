@@ -129,6 +129,23 @@ describe('App 扩展点', () => {
     expect(screen.getByText('扩展设置面板')).toBeTruthy();
   });
 
+  it('全局扩展在任意页面都渲染，且可使用 AppContext', () => {
+    function GlobalProbe() {
+      const { activePage, setToast } = useAppContext();
+      return (
+        <button type="button" data-testid="global-probe" onClick={() => setToast({ message: '来自全局扩展', tone: 'success' })}>
+          {activePage}
+        </button>
+      );
+    }
+    render(<App extensions={{ ...extensions, globals: [{ key: 'probe', render: () => <GlobalProbe /> }] }} />);
+    expect(screen.getByTestId('global-probe').textContent).toBe('tasks');
+    fireEvent.click(screen.getByRole('button', { name: /设置/ }));
+    expect(screen.getByTestId('global-probe').textContent).toBe('settings');
+    fireEvent.click(screen.getByTestId('global-probe'));
+    expect(screen.getByRole('status').textContent).toBe('来自全局扩展');
+  });
+
   it('品牌信息覆盖标题 / 副标题 / 图标', () => {
     render(<App extensions={extensions} />);
     expect(screen.getByText('测试品牌', { selector: '.brand-title' })).toBeTruthy();

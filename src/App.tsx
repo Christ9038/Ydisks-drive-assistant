@@ -346,6 +346,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     setToast,
     requestConfirm,
     navigate: selectPage,
+    activePage,
     backend: {
       ydisksAccounts,
       domainOptions,
@@ -354,7 +355,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
       deductQuotaLocally,
       syncQuotaFromBackend,
     },
-  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage,
+  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage, activePage,
     ydisksAccounts, domainOptions, shortlinkOptions, quotaState, deductQuotaLocally, syncQuotaFromBackend]);
 
   const clearApiKey = () => {
@@ -838,6 +839,9 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
           onClose={() => setConfirmState(null)}
         />
       ) : null}
+      {(extensions.globals ?? []).map((global) => (
+        <Fragment key={global.key}>{global.render()}</Fragment>
+      ))}
     </div>
     </AppContext.Provider>
   );

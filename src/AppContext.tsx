@@ -37,6 +37,8 @@ export interface AppContextValue {
   requestConfirm: (state: ConfirmState) => void;
   /** 切换页面（内置页面键或扩展页面键）。 */
   navigate: (pageKey: PageKey) => void;
+  /** 当前页面键（只读；全局扩展可据此避免重复提示）。 */
+  activePage: PageKey;
   /** Ydisks 后台资产与额度。 */
   backend: BackendContextValue;
 }
