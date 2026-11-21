@@ -9,6 +9,11 @@ license = "Apache-2.0"
 [lib]
 name = "ydisks_core"
 
+[features]
+# 默认带 Tauri 装配层（命令、登录窗口、日志插件）；无界面的服务端用 `default-features = false` 只取业务核心。
+default = ["tauri"]
+tauri = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-log"]
+
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 cookie = "0.18"
@@ -21,11 +26,12 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = { version = "2", features = [] }
-tauri-plugin-log = { version = "2", features = ["tracing"] }
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-dialog = { version = "2", features = [], optional = true }
+tauri-plugin-log = { version = "2", features = ["tracing"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 tracing = "0.1"
+url = "2"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]

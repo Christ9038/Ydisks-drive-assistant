@@ -12,10 +12,9 @@ pub mod settings_repo;
 
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
-use tauri::{AppHandle, Manager};
-
 use crate::error::{backend_error, BackendClientError};
+use crate::state::CoreState;
+use rusqlite::Connection;
 
 /// 托管数据库状态：共享连接 + 互斥锁。
 #[derive(Clone)]
@@ -62,7 +61,7 @@ pub fn migrate(conn: &Connection) -> Result<(), BackendClientError> {
 
 /// 在阻塞任务中安全访问 SQLite，供命令层和登录事件处理共享。
 pub async fn with_connection<F, T>(
-    app: &AppHandle,
+    app: &impl CoreState,
     stage: &str,
     f: F,
 ) -> Result<T, BackendClientError>
@@ -72,7 +71,7 @@ where
 {
     let stage = stage.to_string();
     let db = db(app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    spawn_blocking(move || {
         let mut conn = db
             .lock()
             .map_err(|_| backend_error(&stage, -7, "数据库锁定失败"))?;
@@ -96,7 +95,7 @@ pub fn provider_from_db(value: &str) -> Result<crate::types::Provider, BackendCl
 /// 读取账号的平台与登录凭证（Cookie / 迅雷凭证串）。凭证只在 Rust 侧流转，不返回给前端。
 /// 账号不存在返回 `db` 错误；凭证为空返回 `auth`（1002）错误，提示重新登录。
 pub async fn load_account_credential(
-    app: &AppHandle,
+    app: &impl CoreState,
     account_id: String,
 ) -> Result<(crate::types::Provider, String), BackendClientError> {
     let account = with_connection(app, "db", move |conn| {
@@ -115,7 +114,7 @@ pub async fn load_account_credential(
 /// 读取账号的网络方式（直连 / 代理）。代理地址只在 Rust 侧流转。
 /// 下游命令用 `http::network::with_network(load_account_network(..).await?, async { .. })` 包住网盘请求。
 pub async fn load_account_network(
-    app: &AppHandle,
+    app: &impl CoreState,
     account_id: String,
 ) -> Result<crate::http::network::NetworkConfig, BackendClientError> {
     with_connection(app, "db", move |conn| {
@@ -126,7 +125,7 @@ pub async fn load_account_network(
 
 /// 将登录结果中的敏感凭证直接写入 SQLite，不经过前端状态。
 pub async fn save_login_result(
-    app: &AppHandle,
+    app: &impl CoreState,
     account_id: String,
     credential: String,
     login_name: String,
@@ -139,7 +138,7 @@ pub async fn save_login_result(
 
 /// 只更新账号凭证（不改登录名与状态）；下游在官方窗口里刷新 Cookie 后用它写回。
 pub async fn update_account_credential(
-    app: &AppHandle,
+    app: &impl CoreState,
     account_id: String,
     credential: String,
 ) -> Result<(), BackendClientError> {
@@ -149,13 +148,12 @@ pub async fn update_account_credential(
     .await
 }
 
-/// 在 Tauri `setup` 中初始化数据库并注入为托管状态。
-pub fn init_db(app: &AppHandle) -> Result<(), BackendClientError> {
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| backend_error("db", -7, format!("获取数据目录失败：{e}")))?;
-    std::fs::create_dir_all(&data_dir)
+/// 在数据目录打开数据库（`ydisks.db`），迁移旧版转存间隔到运行配置，并收紧文件权限。
+pub fn open_data_dir(
+    data_dir: &std::path::Path,
+    config: &crate::runtime_config::RuntimeConfigState,
+) -> Result<DbState, BackendClientError> {
+    std::fs::create_dir_all(data_dir)
         .map_err(|e| backend_error("db", -7, format!("创建数据目录失败：{e}")))?;
     let db_path = data_dir.join("ydisks.db");
     tracing::info!(?db_path, "初始化数据库");
@@ -166,8 +164,7 @@ pub fn init_db(app: &AppHandle) -> Result<(), BackendClientError> {
             .lock()
             .map_err(|_| backend_error("db", -7, "数据库锁定失败"))?;
         if let Some(intervals) = settings_repo::take_legacy_transfer_intervals(&conn)? {
-            crate::runtime_config::state(app)?
-                .save_and_reload(|config| config.transfer_intervals = intervals)?;
+            config.save_and_reload(|config| config.transfer_intervals = intervals)?;
             tracing::info!("旧版数据库转存间隔已迁移到运行配置文件");
         }
     }
@@ -177,14 +174,47 @@ pub fn init_db(app: &AppHandle) -> Result<(), BackendClientError> {
         std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| backend_error("db", -7, format!("限制数据库文件权限失败：{e}")))?;
     }
+    Ok(state)
+}
+
+/// 在 Tauri `setup` 中初始化数据库并注入为托管状态。
+#[cfg(feature = "tauri")]
+pub fn init_db(app: &tauri::AppHandle) -> Result<(), BackendClientError> {
+    use tauri::Manager;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| backend_error("db", -7, format!("获取数据目录失败：{e}")))?;
+    let config = crate::runtime_config::state(app)?;
+    let state = open_data_dir(&data_dir, &config)?;
     app.manage(state);
     Ok(())
 }
 
+/// 在阻塞线程池执行同步任务：桌面端走 Tauri 异步运行时，服务端走 tokio。
+#[cfg(feature = "tauri")]
+async fn spawn_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 在阻塞线程池执行同步任务：桌面端走 Tauri 异步运行时，服务端走 tokio。
+#[cfg(not(feature = "tauri"))]
+async fn spawn_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 克隆一份共享连接句柄，供 `spawn_blocking` 任务持锁使用。
-pub fn db(app: &AppHandle) -> Result<Arc<Mutex<Connection>>, BackendClientError> {
-    app.try_state::<DbState>()
-        .map(|state| state.0.clone())
+pub fn db(app: &impl CoreState) -> Result<Arc<Mutex<Connection>>, BackendClientError> {
+    app.db_state()
+        .map(|state| state.0)
         .ok_or_else(|| backend_error("db", -7, "数据库未初始化"))
 }
 

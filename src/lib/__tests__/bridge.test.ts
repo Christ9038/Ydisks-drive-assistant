@@ -1,10 +1,22 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // 桩接 Tauri 核心 invoke；bridge 所有桥接函数最终都走这里。
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+// bridge 通过传输层调用核心；这里桩接传输层的 invoke（命令名与参数即业务契约），其余沿用真实实现。
+vi.mock('../transport', async (importOriginal) => ({ ...(await importOriginal<typeof import('../transport')>()), invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
-import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../transport';
+import { listen } from '@tauri-apps/api/event';
 import {
+  engineSnapshot,
+  engineCreateBatch,
+  enginePauseBatch,
+  engineContinueBatch,
+  engineRetryBatch,
+  engineRetryItem,
+  engineCancelBatch,
+  engineSetAvailableShortLinks,
+  listenEngineEvents,
   isTauriRuntime,
   waitForNextPaint,
   transferProviderShare,
@@ -637,6 +649,18 @@ describe('openConsole', () => {
   });
 });
 
+describe('openConsole 服务模式', () => {
+  it('HTTP 服务（有后端、无原生界面）也用新标签页，不调用桌面命令', async () => {
+    (window as unknown as { __YDISKS_TRANSPORT__?: string }).__YDISKS_TRANSPORT__ = 'http';
+    const open = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+    await expect(openConsole()).resolves.toBeUndefined();
+    expect(open).toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith('open_console_command');
+    open.mockRestore();
+    delete (window as unknown as { __YDISKS_TRANSPORT__?: string }).__YDISKS_TRANSPORT__;
+  });
+});
+
 describe('downloadHistoryCsv', () => {
   it('桌面端返回保存路径', async () => {
     setRuntime(true);
@@ -671,5 +695,74 @@ describe('downloadHistoryCsv', () => {
     vi.mocked(invoke).mockResolvedValueOnce('/path/to/file.csv');
     await downloadHistoryCsv({ ...historyRecord, createdAt: '' });
     expect(invoke).toHaveBeenCalledWith('save_text_file_command', expect.objectContaining({ fileName: 'Ydisks-转存结果-history.csv' }));
+  });
+});
+
+describe('转存引擎桥接', () => {
+  it('非桌面端：快照为空，指令拒绝，订阅为空操作', async () => {
+    await expect(engineSnapshot()).resolves.toEqual({ batches: [], histories: [] });
+    await expect(enginePauseBatch('B-1')).rejects.toThrow('桌面应用');
+    const off = await listenEngineEvents({} as never);
+    off();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(listen).not.toHaveBeenCalled();
+  });
+
+  it('桌面端：指令映射到同名命令与参数', async () => {
+    setRuntime(true);
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    await engineSnapshot();
+    await engineCreateBatch({ provider: 'quark' } as never);
+    await enginePauseBatch('B-1');
+    await engineContinueBatch('B-1');
+    await engineRetryBatch('B-1');
+    await engineRetryItem('B-1', 'I-1');
+    await engineCancelBatch('B-1');
+    await engineSetAvailableShortLinks(5);
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['engine_snapshot_command', undefined],
+      ['engine_create_batch_command', { draft: { provider: 'quark' } }],
+      ['engine_pause_batch_command', { batchId: 'B-1' }],
+      ['engine_continue_batch_command', { batchId: 'B-1' }],
+      ['engine_retry_batch_command', { batchId: 'B-1' }],
+      ['engine_retry_item_command', { batchId: 'B-1', itemId: 'I-1' }],
+      ['engine_cancel_batch_command', { batchId: 'B-1' }],
+      ['engine_set_available_short_links_command', { available: 5 }],
+    ]);
+  });
+
+  it('桌面端：错误被归一化', async () => {
+    setRuntime(true);
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'db', message: '失败' });
+    await expect(engineCancelBatch('B-1')).rejects.toThrow('db: 失败');
+  });
+
+  it('订阅六类事件并可统一取消', async () => {
+    setRuntime(true);
+    const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    const offs: Array<ReturnType<typeof vi.fn>> = [];
+    vi.mocked(listen).mockImplementation((async (name: string, cb: (e: { payload: unknown }) => void) => {
+      handlers[name] = cb;
+      const off = vi.fn();
+      offs.push(off);
+      return off;
+    }) as never);
+    const l = { onState: vi.fn(), onHistory: vi.fn(), onShortLinkCreated: vi.fn(), onBatchCompleted: vi.fn(), onAccountsChanged: vi.fn(), onError: vi.fn() };
+    const off = await listenEngineEvents(l);
+    handlers['engine-state']({ payload: [1] });
+    handlers['engine-history']({ payload: [2] });
+    handlers['engine-short-link-created']({ payload: { count: 3 } });
+    handlers['engine-batch-completed']({ payload: {} });
+    handlers['engine-accounts-changed']({ payload: {} });
+    handlers['engine-error']({ payload: { message: 'm' } });
+    expect(l.onState).toHaveBeenCalledWith([1]);
+    expect(l.onHistory).toHaveBeenCalledWith([2]);
+    expect(l.onShortLinkCreated).toHaveBeenCalledWith(3);
+    expect(l.onBatchCompleted).toHaveBeenCalled();
+    expect(l.onAccountsChanged).toHaveBeenCalled();
+    expect(l.onError).toHaveBeenCalledWith('m');
+    off();
+    expect(offs).toHaveLength(6);
+    offs.forEach((o) => expect(o).toHaveBeenCalled());
   });
 });

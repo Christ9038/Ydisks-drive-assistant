@@ -6,13 +6,11 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 
-use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
-
 use crate::{
     db::settings_repo::TransferIntervals,
     error::{backend_error, BackendClientError},
 };
+use serde::{Deserialize, Serialize};
 
 pub const CONFIG_FILE_NAME: &str = "config.json";
 
@@ -123,7 +121,9 @@ fn write_config_atomic(path: &Path, config: &RuntimeConfig) -> Result<(), Backen
     Ok(())
 }
 
-pub fn init(app: &AppHandle) -> Result<(), BackendClientError> {
+#[cfg(feature = "tauri")]
+pub fn init(app: &tauri::AppHandle) -> Result<(), BackendClientError> {
+    use tauri::Manager;
     let dir = app
         .path()
         .app_config_dir()
@@ -133,9 +133,8 @@ pub fn init(app: &AppHandle) -> Result<(), BackendClientError> {
     Ok(())
 }
 
-pub fn state(app: &AppHandle) -> Result<RuntimeConfigState, BackendClientError> {
-    app.try_state::<RuntimeConfigState>()
-        .map(|value| value.inner().clone())
+pub fn state(app: &impl crate::state::CoreState) -> Result<RuntimeConfigState, BackendClientError> {
+    app.runtime_config_state()
         .ok_or_else(|| backend_error("config", -7, "运行配置未初始化"))
 }
 

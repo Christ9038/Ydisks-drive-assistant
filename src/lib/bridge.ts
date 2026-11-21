@@ -14,7 +14,7 @@
 //! - 后台 API：`createBackendLinks` / `loadBackendAssets` / `loadBackendQuota`
 //! - 导出与工具：`downloadHistoryCsv` / `waitForNextPaint` / `isTauriRuntime`
 
-import { invoke } from '@tauri-apps/api/core';
+import { hasBackend, hasNativeUi, invoke, listen } from './transport';
 
 import { buildHistoryCsv } from './csv';
 import { formatBackendError } from './format';
@@ -29,6 +29,7 @@ import {
 import { providerLabels } from './constants';
 import type { ProviderAccount, ProviderKey, QueueItem, ShortLinkTarget } from '../types';
 import type {
+  BatchDraft,
   BatchRecord,
   HistoryRecord,
   RustAccountRow,
@@ -53,13 +54,11 @@ import type {
 // （formatBackendError 仍由 ./format 直接导出，App 与组件按需从该处引入。）
 
 /**
- * 判断当前是否运行在 Tauri 桌面运行时内。
- *
- * 依据 `window.__TAURI_INTERNALS__` 是否存在（Tauri v2 注入标志）。
- * 浏览器开发环境返回 `false`，桥接函数据此给出「请在桌面端运行」提示。
+ * 判断当前是否有可用的 Rust 后端：桌面应用（`window.__TAURI_INTERNALS__`）或服务模式
+ * （服务端注入 `window.__YDISKS_TRANSPORT__ = 'http'`）。
+ * 纯浏览器预览返回 `false`，桥接函数据此给出「请在桌面端运行」提示。
  */
-export const isTauriRuntime = (): boolean =>
-  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const isTauriRuntime = (): boolean => hasBackend();
 
 /**
  * 等待下一帧绘制完成，用于在状态更新后让 DOM 先反映再触发后续操作（如滚动/聚焦）。
@@ -548,7 +547,8 @@ export const openLogDir = async (): Promise<string> => {
 /** 打开 Ydisks 统计后台：桌面端交给系统默认浏览器，浏览器开发环境使用新标签页。 */
 export const openConsole = async (): Promise<void> => {
   const url = 'https://console.ydisks.com';
-  if (!isTauriRuntime()) {
+  // 没有后端（浏览器预览）或没有原生能力（服务模式）时，用新标签页打开。
+  if (!hasNativeUi()) {
     const opened = window.open(url, '_blank', 'noopener,noreferrer');
     if (!opened) {
       throw new Error('无法打开统计后台，请检查浏览器弹窗设置');
@@ -639,4 +639,86 @@ export const listAccountNetworks = async (): Promise<Record<string, AccountNetwo
         : { mode: 'direct' as const },
     ]));
   } catch (error) { throw new Error(formatBackendError(error)); }
+};
+
+
+// === 批量转存引擎（Rust 侧状态机；前端只下指令并订阅状态） ===
+
+/** 引擎快照：运行中的批次与历史记录。 */
+export interface EngineSnapshot {
+  batches: BatchRecord[];
+  histories: HistoryRecord[];
+}
+
+/** 引擎事件回调。 */
+export interface EngineListeners {
+  onState: (batches: BatchRecord[]) => void;
+  onHistory: (histories: HistoryRecord[]) => void;
+  /** 创建了一个短链（用于乐观扣减额度）。 */
+  onShortLinkCreated: (count: number) => void;
+  /** 一个批次完成并已归档。 */
+  onBatchCompleted: () => void;
+  /** 引擎改动了网盘账号状态（登录态失效）。 */
+  onAccountsChanged: () => void;
+  /** 需要提示用户的错误。 */
+  onError: (message: string) => void;
+}
+
+const engineCall = async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+  if (!isTauriRuntime()) {
+    throw new Error('当前为浏览器预览环境，转存引擎仅在桌面应用中可用。');
+  }
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    throw new Error(formatBackendError(error));
+  }
+};
+
+/** 读取引擎当前快照。非桌面环境返回空。 */
+export const engineSnapshot = async (): Promise<EngineSnapshot> => {
+  if (!isTauriRuntime()) return { batches: [], histories: [] };
+  return engineCall<EngineSnapshot>('engine_snapshot_command');
+};
+
+/** 创建批次并立即开始处理。 */
+export const engineCreateBatch = (draft: BatchDraft): Promise<BatchRecord> =>
+  engineCall<BatchRecord>('engine_create_batch_command', { draft });
+
+/** 暂停批次。 */
+export const enginePauseBatch = (batchId: string): Promise<void> =>
+  engineCall<void>('engine_pause_batch_command', { batchId });
+
+/** 继续批次。 */
+export const engineContinueBatch = (batchId: string): Promise<void> =>
+  engineCall<void>('engine_continue_batch_command', { batchId });
+
+/** 重试整批。 */
+export const engineRetryBatch = (batchId: string): Promise<void> =>
+  engineCall<void>('engine_retry_batch_command', { batchId });
+
+/** 重试单条资源。 */
+export const engineRetryItem = (batchId: string, itemId: string): Promise<void> =>
+  engineCall<void>('engine_retry_item_command', { batchId, itemId });
+
+/** 取消批次（未完成项记为失败并转入历史）。 */
+export const engineCancelBatch = (batchId: string): Promise<boolean> =>
+  engineCall<boolean>('engine_cancel_batch_command', { batchId });
+
+/** 告知引擎后台当前剩余短链额度，额度恢复时释放等待额度的资源。 */
+export const engineSetAvailableShortLinks = (available: number): Promise<void> =>
+  engineCall<void>('engine_set_available_short_links_command', { available });
+
+/** 订阅引擎事件，返回取消订阅函数。非桌面环境为空操作。 */
+export const listenEngineEvents = async (listeners: EngineListeners): Promise<() => void> => {
+  if (!isTauriRuntime()) return () => {};
+  const unlistens = await Promise.all([
+    listen<BatchRecord[]>('engine-state', (event) => listeners.onState(event.payload)),
+    listen<HistoryRecord[]>('engine-history', (event) => listeners.onHistory(event.payload)),
+    listen<{ count: number }>('engine-short-link-created', (event) => listeners.onShortLinkCreated(event.payload.count)),
+    listen('engine-batch-completed', () => listeners.onBatchCompleted()),
+    listen('engine-accounts-changed', () => listeners.onAccountsChanged()),
+    listen<{ message: string }>('engine-error', (event) => listeners.onError(event.payload.message)),
+  ]);
+  return () => unlistens.forEach((unlisten) => unlisten());
 };

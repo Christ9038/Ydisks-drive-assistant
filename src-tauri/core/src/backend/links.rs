@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::backend::client::post_backend_json;
+use crate::backend::client::{post_backend_json, BackendAuth};
 use crate::error::{backend_error, BackendClientError};
 use crate::types::{
     BackendCreationResult, BackendShortLinkResult, BackendShortLinkTarget,
@@ -44,19 +44,18 @@ pub fn build_short_link_payloads(
 }
 
 pub async fn create_original_link(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     account_id: &str,
     title: &str,
     share_url: &str,
 ) -> Result<String, BackendClientError> {
-    if api_key.trim().is_empty() {
-        return Err(backend_error("auth", 1001, "请先填写 API Key"));
-    }
+    let auth = auth.into();
+    auth.require()?;
     if account_id.trim().is_empty() {
         return Err(backend_error("original_link", -3, "缺少 Ydisks 后台账号"));
     }
     let data = post_backend_json(
-        api_key,
+        auth,
         &format!("/api/v1/assets/accounts/{account_id}/original-links"),
         &build_original_link_payload(title, share_url),
         "original_link",
@@ -69,16 +68,17 @@ pub async fn create_original_link(
 }
 
 pub async fn create_short_link(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     title: &str,
     original_link_id: &str,
     target: &BackendShortLinkTarget,
 ) -> Result<BackendShortLinkResult, BackendClientError> {
+    let auth = auth.into();
     let payload = build_short_link_payloads(title, original_link_id, std::slice::from_ref(target))
         .into_iter()
         .next()
         .expect("single target creates one payload");
-    let data = post_backend_json(api_key, "/api/v1/assets/links", &payload, "short_link").await?;
+    let data = post_backend_json(auth, "/api/v1/assets/links", &payload, "short_link").await?;
     let short_url = data
         .get("short_url")
         .and_then(Value::as_str)
@@ -94,20 +94,19 @@ pub async fn create_short_link(
 
 /// 串行调用后台：先创建原始链接；若选择了渠道，再按目标渠道逐个创建短链。
 pub async fn create_backend_links(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     account_id: &str,
     title: &str,
     share_url: &str,
     targets: &[BackendShortLinkTarget],
 ) -> Result<BackendCreationResult, BackendClientError> {
-    if api_key.trim().is_empty() {
-        return Err(backend_error("auth", 1001, "请先填写 API Key"));
-    }
+    let auth = auth.into();
+    auth.require()?;
     if account_id.trim().is_empty() {
         return Err(backend_error("original_link", -3, "缺少 Ydisks 后台账号"));
     }
 
-    let original_link_id = create_original_link(api_key, account_id, title, share_url).await?;
+    let original_link_id = create_original_link(auth, account_id, title, share_url).await?;
 
     if targets.is_empty() {
         return Ok(BackendCreationResult {
@@ -121,8 +120,7 @@ pub async fn create_backend_links(
         .into_iter()
         .enumerate()
     {
-        let data =
-            post_backend_json(api_key, "/api/v1/assets/links", &payload, "short_link").await?;
+        let data = post_backend_json(auth, "/api/v1/assets/links", &payload, "short_link").await?;
         let short_url = data
             .get("short_url")
             .and_then(Value::as_str)

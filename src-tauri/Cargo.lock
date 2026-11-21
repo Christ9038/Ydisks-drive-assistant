@@ -5569,6 +5569,7 @@ dependencies = [
  "tauri-plugin-log",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

@@ -1,8 +1,6 @@
 //! 网盘登录捕获：从官方登录窗口采集 Cookie / 设备码令牌，校验登录态，
 //! 广播登录完成事件，以及打开各类登录/验证窗口。
 
-pub mod windows;
-
 use std::time::Duration;
 
 use serde::Serialize;
@@ -13,18 +11,15 @@ use crate::config::{
     XUNLEI_REVIEW_DONE_PATH, XUNLEI_REVIEW_INIT_SCRIPT, XUNLEI_REVIEW_USER_AGENT,
 };
 use crate::error::{backend_error, BackendClientError};
-use crate::providers::baidu::baidu_account_info;
-use crate::providers::provider_name;
-use crate::providers::quark::{
-    build_quark_cookie_header, capture_quark_login_from_window, quark_account_info,
-};
+use crate::providers::quark::{build_quark_cookie_header, capture_quark_login_from_window};
 use crate::providers::xunlei::{
     start_xunlei_login, xunlei_account_info, xunlei_credential_to_storage, xunlei_login_sessions,
     xunlei_poll_device_token,
 };
+use crate::providers::{provider_account_info, provider_name};
 use crate::types::{Provider, ProviderLoginResult, ProviderLoginSummary};
 
-use windows::{
+use super::windows::{
     clear_login_capture_flag, mark_login_capture_started, provider_cookie_urls,
     provider_login_success_url, provider_login_url, provider_login_window_label,
     xunlei_review_window_label,
@@ -47,26 +42,6 @@ struct XunleiReviewCompletePayload {
     window_label: String,
     /// 验证返回的 CreditKey；为空表示验证完成但页面未返回 CreditKey。
     credit_key: String,
-}
-
-/// 用凭证调用各网盘账户信息接口，归一化返回登录结果（Cookie / 登录名 / Cookie 数量）。
-pub(crate) async fn provider_account_info(
-    provider: Provider,
-    credential: &str,
-) -> Result<ProviderLoginResult, BackendClientError> {
-    match provider {
-        Provider::Quark => {
-            let result = quark_account_info(credential).await?;
-            Ok(ProviderLoginResult {
-                cookie: result.cookie,
-                login_name: result.login_name,
-                cookie_count: result.cookie_count,
-            })
-        }
-        Provider::Baidu => baidu_account_info(credential).await,
-        Provider::Xunlei => xunlei_account_info(credential).await,
-        Provider::Unknown => Err(backend_error("provider", -3, "不支持的网盘平台")),
-    }
 }
 
 /// 从已打开的登录窗口采集凭证：迅雷走设备码轮询，夸克直接读窗口 Cookie，百度遍历多 URL 拼接 Cookie 后校验。
@@ -236,32 +211,33 @@ pub(crate) async fn open_provider_login_window(
     let label_for_navigation = label.clone();
     let app_for_new_window = app.clone();
     let label_for_new_window = label.clone();
-    let mut builder = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
-        .user_agent(LOGIN_DESKTOP_USER_AGENT)
-        // 登录按钮常通过 window.open / target=_blank 打开登录弹层：在当前窗口内跳转，避免被默认拦截而“点了没反应”。
-        .on_new_window(move |new_url, _features| {
-            if let Some(window) = app_for_new_window.get_webview_window(&label_for_new_window) {
-                let _ = window.navigate(new_url);
-            }
-            tauri::webview::NewWindowResponse::Deny
-        })
-        .title(format!(
-            "{}账号登录 - {account_id}",
-            provider_name(provider)
-        ))
-        .inner_size(980.0, 720.0)
-        .center()
-        .incognito(true)
-        .on_navigation(move |url| {
-            watch_login_navigation(
-                app_for_navigation.clone(),
-                provider,
-                account_id_for_navigation.clone(),
-                label_for_navigation.clone(),
-                url,
-            );
-            true
-        });
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
+            .user_agent(LOGIN_DESKTOP_USER_AGENT)
+            // 登录按钮常通过 window.open / target=_blank 打开登录弹层：在当前窗口内跳转，避免被默认拦截而“点了没反应”。
+            .on_new_window(move |new_url, _features| {
+                if let Some(window) = app_for_new_window.get_webview_window(&label_for_new_window) {
+                    let _ = window.navigate(new_url);
+                }
+                tauri::webview::NewWindowResponse::Deny
+            })
+            .title(format!(
+                "{}账号登录 - {account_id}",
+                provider_name(provider)
+            ))
+            .inner_size(980.0, 720.0)
+            .center()
+            .incognito(true)
+            .on_navigation(move |url| {
+                watch_login_navigation(
+                    app_for_navigation.clone(),
+                    provider,
+                    account_id_for_navigation.clone(),
+                    label_for_navigation.clone(),
+                    url,
+                );
+                true
+            });
     // 账号选择了代理时，登录窗口也走同一出口，保证扫码登录与后续请求的 IP 一致。
     if let crate::http::network::NetworkConfig::Proxy { url, .. } =
         crate::http::network::current_network()

@@ -31,11 +31,15 @@ const bridge = vi.hoisted(() => ({
   upsertProviderAccountToDb: vi.fn(() => Promise.resolve()),
   deleteProviderAccountFromDb: vi.fn(() => Promise.resolve()),
   importLegacyAccountsToDb: vi.fn(() => Promise.resolve(0)),
-  saveBatchToDb: vi.fn(() => Promise.resolve()),
-  loadBatchesFromDb: vi.fn(() => Promise.resolve([])),
-  deleteBatchFromDb: vi.fn(() => Promise.resolve()),
-  saveHistoryToDb: vi.fn(() => Promise.resolve()),
-  loadHistoryFromDb: vi.fn(() => Promise.resolve([] as HistoryRecord[])),
+  engineSnapshot: vi.fn(() => Promise.resolve({ batches: [], histories: [] as unknown[] })),
+  engineCreateBatch: vi.fn(() => Promise.resolve({})),
+  enginePauseBatch: vi.fn(() => Promise.resolve()),
+  engineContinueBatch: vi.fn(() => Promise.resolve()),
+  engineRetryBatch: vi.fn(() => Promise.resolve()),
+  engineRetryItem: vi.fn(() => Promise.resolve()),
+  engineCancelBatch: vi.fn(() => Promise.resolve(true)),
+  engineSetAvailableShortLinks: vi.fn(() => Promise.resolve()),
+  listenEngineEvents: vi.fn(() => Promise.resolve(() => {})),
   parseImport: vi.fn(() => Promise.resolve({ accepted: [] as ParsedResource[], filtered: 0 })),
   createBackendLinks: vi.fn(() => Promise.resolve({ originalLinkId: 'L1', shortLinks: [] })),
   loadBackendAssets: vi.fn(() => Promise.resolve({
@@ -412,8 +416,7 @@ describe('App - 桌面模式（isTauriRuntime=true）', () => {
     bridge.listProviderAccountsFromDb.mockResolvedValue([]);
     bridge.upsertProviderAccountToDb.mockResolvedValue(undefined);
     bridge.deleteProviderAccountFromDb.mockResolvedValue(undefined);
-    bridge.loadBatchesFromDb.mockResolvedValue([]);
-    bridge.loadHistoryFromDb.mockResolvedValue([]);
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [] });
     localStorage.clear();
   });
 
@@ -486,7 +489,7 @@ describe('App - 桌面模式（isTauriRuntime=true）', () => {
   });
 
   it('导出历史 CSV 成功提示路径', async () => {
-    bridge.loadHistoryFromDb.mockResolvedValue([historyRecord()]);
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [historyRecord()] });
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: /^历史记录$/ }));
     await waitFor(() => expect(screen.getByText('查看')).toBeTruthy(), { timeout: 2000 });
@@ -497,7 +500,7 @@ describe('App - 桌面模式（isTauriRuntime=true）', () => {
   });
 
   it('导出历史 CSV 取消（返回 null）提示已取消', async () => {
-    bridge.loadHistoryFromDb.mockResolvedValue([historyRecord()]);
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [historyRecord()] });
     bridge.downloadHistoryCsv.mockResolvedValueOnce(null);
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: /^历史记录$/ }));
@@ -510,7 +513,7 @@ describe('App - 桌面模式（isTauriRuntime=true）', () => {
   it('导出历史 CSV 在浏览器端（非桌面运行时）提示 CSV 已下载（281）', async () => {
     // 桌面端先加载历史（浏览器模式下 DB 门控不加载），随后将 isTauriRuntime 切为 false
     // 模拟浏览器端导出：downloadHistoryCsv 返回 null 且 !isTauriRuntime() -> 281 分支。
-    bridge.loadHistoryFromDb.mockResolvedValue([historyRecord()]);
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [historyRecord()] });
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: /^历史记录$/ }));
     await waitFor(() => expect(screen.getByText('查看')).toBeTruthy(), { timeout: 2000 });
@@ -522,7 +525,7 @@ describe('App - 桌面模式（isTauriRuntime=true）', () => {
   });
 
   it('导出历史 CSV 失败提示错误', async () => {
-    bridge.loadHistoryFromDb.mockResolvedValue([historyRecord()]);
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [historyRecord()] });
     bridge.downloadHistoryCsv.mockRejectedValueOnce(new Error('磁盘满'));
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: /^历史记录$/ }));
@@ -586,9 +589,9 @@ describe('App - 桌面模式（isTauriRuntime=true）', () => {
   });
 
   it('导出含资源的历史 CSV（accountName 回填）', async () => {
-    bridge.loadHistoryFromDb.mockResolvedValue([historyRecord({
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [historyRecord({
       items: [{ id: 'I1', provider: 'quark', accountId: 'acc-x', sourceUrl: 'https://s', title: '资源', valid: true, status: 'done', step: '完成', progress: 100 }],
-    })]);
+    })] });
     renderApp();
     fireEvent.click(screen.getByRole('button', { name: /^历史记录$/ }));
     await waitFor(() => expect(screen.getByText('查看')).toBeTruthy(), { timeout: 2000 });

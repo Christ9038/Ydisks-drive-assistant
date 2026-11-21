@@ -31,11 +31,15 @@ const bridge = vi.hoisted(() => ({
   upsertProviderAccountToDb: vi.fn(() => Promise.resolve()),
   deleteProviderAccountFromDb: vi.fn(() => Promise.resolve()),
   importLegacyAccountsToDb: vi.fn(() => Promise.resolve(0)),
-  saveBatchToDb: vi.fn(() => Promise.resolve()),
-  loadBatchesFromDb: vi.fn(() => Promise.resolve([])),
-  deleteBatchFromDb: vi.fn(() => Promise.resolve()),
-  saveHistoryToDb: vi.fn(() => Promise.resolve()),
-  loadHistoryFromDb: vi.fn(() => Promise.resolve([])),
+  engineSnapshot: vi.fn(() => Promise.resolve({ batches: [], histories: [] as unknown[] })),
+  engineCreateBatch: vi.fn(() => Promise.resolve({})),
+  enginePauseBatch: vi.fn(() => Promise.resolve()),
+  engineContinueBatch: vi.fn(() => Promise.resolve()),
+  engineRetryBatch: vi.fn(() => Promise.resolve()),
+  engineRetryItem: vi.fn(() => Promise.resolve()),
+  engineCancelBatch: vi.fn(() => Promise.resolve(true)),
+  engineSetAvailableShortLinks: vi.fn(() => Promise.resolve()),
+  listenEngineEvents: vi.fn(() => Promise.resolve(() => {})),
   parseImport: vi.fn(() => Promise.resolve({ accepted: [], filtered: 0 })),
   createBackendLinks: vi.fn(() => Promise.resolve({ originalLinkId: 'L1', shortLinks: [] })),
   loadBackendAssets: vi.fn(() => Promise.resolve({
@@ -96,8 +100,7 @@ describe('App handler 防御性守卫（mock SettingsPage 捕获）', () => {
     vi.clearAllMocks();
     bridge.isTauriRuntime.mockReturnValue(true);
     bridge.listProviderAccountsFromDb.mockResolvedValue([]);
-    bridge.loadBatchesFromDb.mockResolvedValue([]);
-    bridge.loadHistoryFromDb.mockResolvedValue([]);
+    bridge.engineSnapshot.mockResolvedValue({ batches: [], histories: [] });
     bridge.captureProviderLogin.mockResolvedValue({ hasCredential: true, loginName: 'login-user', cookieCount: 3 });
     bridge.checkProviderLogin.mockResolvedValue({ hasCredential: true, loginName: 'checked-user', cookieCount: 3 });
     localStorage.clear();

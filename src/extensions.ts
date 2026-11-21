@@ -51,6 +51,11 @@ export interface AppExtensions {
   /** 常驻的全局组件（可选，新增于扩展 API v1.1，旧下游不受影响）。 */
   globals?: GlobalExtension[];
   brand?: BrandInfo;
+  /**
+   * 后台凭证来源（可选，新增于扩展 API v1.2）：默认 `apiKey`（用户在顶栏填写 API Key）；
+   * `external` 表示宿主自己提供凭证（如账户登录），界面隐藏 API Key 输入与清除入口，只显示连接状态。
+   */
+  credentials?: 'apiKey' | 'external';
 }
 
 /** Lite 默认扩展：空。 */

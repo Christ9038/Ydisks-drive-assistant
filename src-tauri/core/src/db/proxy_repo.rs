@@ -39,13 +39,21 @@ pub fn list_proxies(conn: &Connection) -> Result<Vec<ProxyView>, BackendClientEr
         .map_err(|e| db_err("读取代理", e))?;
     let rows = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(|e| db_err("读取代理", e))?;
     let mut out = Vec::new();
     for row in rows {
         let (id, name, url) = row.map_err(|e| db_err("读取代理", e))?;
-        out.push(ProxyView { id, name, masked_url: mask_proxy_url(&url) });
+        out.push(ProxyView {
+            id,
+            name,
+            masked_url: mask_proxy_url(&url),
+        });
     }
     Ok(out)
 }
@@ -64,7 +72,9 @@ pub fn upsert_proxy(
     }
     let normalized = if url.trim().is_empty() {
         let existing: Option<String> = conn
-            .query_row("SELECT url FROM proxies WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row("SELECT url FROM proxies WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| db_err("查询代理", e))?;
         existing.ok_or_else(|| backend_error("network", -3, "代理地址不能为空"))?
@@ -77,7 +87,11 @@ pub fn upsert_proxy(
         params![id, name, normalized, now_iso()],
     )
     .map_err(|e| db_err("保存代理", e))?;
-    Ok(ProxyView { id: id.to_string(), name: name.to_string(), masked_url: mask_proxy_url(&normalized) })
+    Ok(ProxyView {
+        id: id.to_string(),
+        name: name.to_string(),
+        masked_url: mask_proxy_url(&normalized),
+    })
 }
 
 /// 删除代理，并把引用它的账号恢复为直连，避免账号悬挂在不存在的出口上。
@@ -106,7 +120,9 @@ pub fn set_account_network(
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| backend_error("network", -3, "请选择代理"))?;
             let exists: bool = conn
-                .query_row("SELECT 1 FROM proxies WHERE id = ?1", params![pid], |_| Ok(true))
+                .query_row("SELECT 1 FROM proxies WHERE id = ?1", params![pid], |_| {
+                    Ok(true)
+                })
                 .optional()
                 .map_err(|e| db_err("查询代理", e))?
                 .unwrap_or(false);
@@ -116,7 +132,11 @@ pub fn set_account_network(
             Some(pid)
         }
         other => {
-            return Err(backend_error("network", -3, format!("未知的网络方式：{other}")));
+            return Err(backend_error(
+                "network",
+                -3,
+                format!("未知的网络方式：{other}"),
+            ));
         }
     };
     let affected = conn
@@ -132,21 +152,31 @@ pub fn set_account_network(
 }
 
 /// 列出所有账号的网络方式。
-pub fn list_account_networks(conn: &Connection) -> Result<Vec<AccountNetworkView>, BackendClientError> {
+pub fn list_account_networks(
+    conn: &Connection,
+) -> Result<Vec<AccountNetworkView>, BackendClientError> {
     let mut stmt = conn
         .prepare("SELECT id, network_mode, proxy_id FROM provider_accounts")
         .map_err(|e| db_err("读取账号网络方式", e))?;
     let rows = stmt
         .query_map([], |row| {
-            Ok(AccountNetworkView { account_id: row.get(0)?, network_mode: row.get(1)?, proxy_id: row.get(2)? })
+            Ok(AccountNetworkView {
+                account_id: row.get(0)?,
+                network_mode: row.get(1)?,
+                proxy_id: row.get(2)?,
+            })
         })
         .map_err(|e| db_err("读取账号网络方式", e))?;
-    rows.map(|r| r.map_err(|e| db_err("读取账号网络方式", e))).collect()
+    rows.map(|r| r.map_err(|e| db_err("读取账号网络方式", e)))
+        .collect()
 }
 
 /// 解析账号实际使用的出口。账号不存在返回错误；代理记录已丢失时为避免「悄悄直连泄露本机 IP」，
 /// 返回错误而不是回退直连。
-pub fn load_account_network(conn: &Connection, account_id: &str) -> Result<NetworkConfig, BackendClientError> {
+pub fn load_account_network(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<NetworkConfig, BackendClientError> {
     let row: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT network_mode, proxy_id FROM provider_accounts WHERE id = ?1",
@@ -161,10 +191,13 @@ pub fn load_account_network(conn: &Connection, account_id: &str) -> Result<Netwo
     }
     let pid = proxy_id.ok_or_else(|| backend_error("network", -3, "账号已选择代理但未指定代理"))?;
     let url: Option<String> = conn
-        .query_row("SELECT url FROM proxies WHERE id = ?1", params![pid], |r| r.get(0))
+        .query_row("SELECT url FROM proxies WHERE id = ?1", params![pid], |r| {
+            r.get(0)
+        })
         .optional()
         .map_err(|e| db_err("查询代理", e))?;
-    let url = url.ok_or_else(|| backend_error("network", -3, "账号使用的代理已被删除，请重新选择"))?;
+    let url =
+        url.ok_or_else(|| backend_error("network", -3, "账号使用的代理已被删除，请重新选择"))?;
     Ok(NetworkConfig::proxy(pid, url))
 }
 
@@ -188,7 +221,10 @@ mod tests {
     #[test]
     fn new_account_defaults_to_direct() {
         let c = conn();
-        assert_eq!(NetworkConfig::Direct, load_account_network(&c, "a1").unwrap());
+        assert_eq!(
+            NetworkConfig::Direct,
+            load_account_network(&c, "a1").unwrap()
+        );
     }
 
     #[test]
@@ -235,14 +271,21 @@ mod tests {
         upsert_proxy(&c, "p1", "n", "http://127.0.0.1:1").unwrap();
         set_account_network(&c, "a1", "proxy", Some("p1")).unwrap();
         delete_proxy(&c, "p1").unwrap();
-        assert_eq!(NetworkConfig::Direct, load_account_network(&c, "a1").unwrap());
+        assert_eq!(
+            NetworkConfig::Direct,
+            load_account_network(&c, "a1").unwrap()
+        );
         assert!(list_proxies(&c).unwrap().is_empty());
     }
 
     #[test]
     fn missing_proxy_record_fails_instead_of_falling_back_to_direct() {
         let c = conn();
-        c.execute("UPDATE provider_accounts SET network_mode='proxy', proxy_id='gone' WHERE id='a1'", []).unwrap();
+        c.execute(
+            "UPDATE provider_accounts SET network_mode='proxy', proxy_id='gone' WHERE id='a1'",
+            [],
+        )
+        .unwrap();
         assert!(load_account_network(&c, "a1").is_err());
     }
 

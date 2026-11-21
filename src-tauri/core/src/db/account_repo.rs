@@ -127,6 +127,21 @@ pub fn save_account_credential(
     Ok(())
 }
 
+/// 把账号标记为需要人工处理（登录态失效），并记录原因；凭证保持不变，便于用户重新登录后覆盖。
+pub fn mark_account_attention(
+    conn: &Connection,
+    id: &str,
+    reason: &str,
+) -> Result<(), BackendClientError> {
+    conn.execute(
+        "UPDATE provider_accounts SET status='manual_required', pending_reason=?2,
+         last_checked='刚刚', updated_at=?3 WHERE id=?1",
+        params![id, reason, now_iso()],
+    )
+    .map_err(|e| backend_error("db", -7, format!("更新账号状态失败：{e}")))?;
+    Ok(())
+}
+
 /// 清理后端账号会话，Cookie/Token 不再保留。
 pub fn clear_account_credential(conn: &Connection, id: &str) -> Result<(), BackendClientError> {
     let affected = conn

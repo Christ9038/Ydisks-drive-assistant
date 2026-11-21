@@ -34,10 +34,10 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
   - `csv.ts` — `buildHistoryCsv` + `csvEscape`.
   - `format.ts` — `formatBackendError` / `extractXunleiReviewState`.
   - `mappers.ts` — `ProviderAccount`↔`RustAccountRow`, `BatchRecord`↔`RustBatchRow`, `HistoryRecord`↔`RustHistoryRow`, `buildTargetsFromBackendAssets`.
-  - `engine.ts` — local batch engine (`advanceLocalBatch`, `normalizePlatformQueues`, `createQueueItemsFromDraft`, factories).
+  - `engine.ts` — `createProviderAccount` / `buildImportItem` factories only (the batch state machine lives in Rust).
   - `storage.ts` — theme persistence plus one-time readers/cleanup for legacy business data.
-  - `bridge.ts` — typed `invoke` wrappers + persistence/asset/loading helpers + `isTauriRuntime` / `waitForNextPaint` / `downloadHistoryCsv` / `openLogDir`. The only frontend module that touches `@tauri-apps/api/core` directly.
-  - `batchReducer.ts` — pure batch state-machine transitions (`reduceQueueItemUpdate` progress/status derivation, `reducePauseBatch`/`reduceContinueBatch`/`reduceRetryBatch`/`reduceRetryQueueItem`, `batchToHistory`, `hasSamePlatformBlocker`, `needsBackendRegistration`). Unit-tested; `App` calls these instead of inlining the logic.
+  - `transport.ts` — the only module that touches `@tauri-apps/api/*`: `invoke(name,args)` / `listen(event,cb)` over Tauri (`core_invoke_command` for portable commands, named Tauri commands for `NATIVE_COMMANDS`) or HTTP (`POST /api/invoke/{name}` + SSE `/api/events`, selected when the server sets `window.__YDISKS_TRANSPORT__ = 'http'`). Exposes `hasBackend` / `hasNativeUi`.
+  - `bridge.ts` — typed `invoke` wrappers + persistence/asset/loading helpers + `isTauriRuntime` / `waitForNextPaint` / `downloadHistoryCsv` / `openLogDir`. Calls the core only through `transport.ts`.
   - `types.ts` — shared interfaces & Rust row types used across lib + components + pages.
 - **`src/components/`** — reusable React components (presentational primitives in `ui.tsx` are `React.memo`-wrapped so the 1.6s engine poll doesn't re-render them when their primitive props are unchanged):
   - `ui.tsx` — primitives (`SectionTitle`, `Field`, `SelectField`, `ThemeModeControl`, `Metric`, `StatusPill`, `TaskPill`, `BatchStatusPill`, `Progress`, `Callout`, `EmptyState`).
@@ -52,7 +52,7 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
   - `useApiConnection.ts` — API key / connection status / quota / backend assets (accounts/channels/domains/shortlink targets) + `detectApiKey` / `setApiKeyDraft` / `clearApiKeyImmediately` + startup auto-detect. Takes `setToast`.
   - `useCookieModal.ts` — cookie-paste modal state + open/close/submit. Takes `providerAccounts` + `updateProviderAccount`.
   - `useXunleiLogin.ts` — 迅雷 scan-code + password-login modals (12 states) + 2s scan poll effect. Takes `providerAccounts` + `updateProviderAccount` + `setToast`.
-  - `useBatchEngine.ts` — **core state machine**: owns `batches` / `histories` + the 1.6s poll, transfer (`transferProviderShare`), short-link (`createBackendLinks`), completion (→history), and SQLite persistence effects + `createBatch`/`pause`/`continue`/`retry`/`cancel` handlers. Decision rules ("which item to act on", "is batch complete") are pure predicates in `batchReducer.ts` (tested). Takes `providerAccounts` + `apiKey` + `updateProviderAccount` + `setToast` + `requestConfirm` + `onBatchCreated` (exports `ConfirmState`).
+  - `useBatchEngine.ts` — **thin display layer over the Rust engine**: subscribes to `engine-*` events (via `bridge.listenEngineEvents`), pulls a snapshot at startup, turns UI actions into `engine_*` commands, forwards side-effect notices (optimistic quota deduction, quota sync on batch completion, account reload) and keeps the cancel `ConfirmDialog` in the UI. Holds no transfer/short-link/persistence logic. Takes `setToast` + `requestConfirm` + `onBatchCreated` + `deductQuotaLocally` + `syncQuotaFromBackend` + `reloadProviderAccounts` + `availableShortLinks` (exports `ConfirmState`).
 - **`src/types.ts`** — core domain types (`ProviderKey`, `TaskStatus`, `QueueItem`, `BatchMonitor`, …).
 - **`src/styles.css`** — global CSS, no CSS-in-JS or Tailwind.
 - **`src/lib/__tests__/`** + **`src/__tests__/`** — Vitest suites (pure-logic unit tests + component smoke tests).
@@ -66,11 +66,11 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
 **Key frontend patterns:**
 - API key stored under `ydisks.transfer.apiKey.v1` (saved on successful detection; clearable).
 - Theme mode stored under `ydisks.transfer.themeMode.v1` (`light`/`dark`/`system`).
-- Batches are processed by a local engine: `useEffect` interval every 1600ms advances queue items through states (`pending` → `transferring` → `sharing` → `creating_original` → `creating_shortlink` → `done`).
+- Batches are processed by the **Rust engine** (`ydisks-core::engine`), not the front end: a background task ticks every 1600ms and advances queue items through `pending` → `transferring` → `sharing` → `creating_original` → `creating_shortlink` → `done`. Closing the page does not stop a batch; unfinished batches resume on app start. The UI only renders `engine-state` / `engine-history` events and sends commands.
 - Platform-level serialization: only one batch per provider (`quark`/`baidu`/`xunlei`) can be `running` at a time; others queue.
-- **Transfer rate-limit (anti-throttling):** `useBatchEngine` enforces a configurable interval between `transferProviderShare` initiations per provider (`lastTransferStartedAtRef`, keyed by `ProviderKey`). Defaults are 4s for each platform and persisted settings are clamped to a 3s minimum. A throttled item is retried on the next 1.6s poll. The interval carries across batches but resets on app restart.
-- **Quota refresh (optimistic + sync):** `useApiConnection` exposes `deductQuotaLocally(count)` and `syncQuotaFromBackend()`. After each `createBackendLinks` success, `useBatchEngine` calls `deductQuotaLocally(shortLinks.length)` so the displayed "剩余额度" drops immediately without hitting the backend (which would be too frequent during a batch). When a batch fully completes (all items `done`, moved to history), the completion effect calls `syncQuotaFromBackend()` once to reconcile the local optimistic count with the real backend value (corrects cumulative drift). Sync failures are silent (local optimistic value retained).
-- **No-API-Key transfer (growth mode):** basic batch transfer does NOT require an API Key — only the drive login. `needsBackendRegistration(batch, apiKey)` (pure predicate in `batchReducer.ts`) returns false when `apiKey` is blank or the batch has no `ydisksAccountId`; in that case the transfer effect's `.then` sets the item straight to `done` (skipping `creating_original` / `createBackendLinks`), so the short-link effect never picks it up and the batch completes normally. `TasksPage` gates this in UI: when `ydisksAccounts` is empty (no backend), the Ydisks account `SelectField` and `ShortLinkTargets` are disabled and a `Callout` nudges the user to connect for short links; `canSubmit` no longer requires a backend account. Retry avoids duplicate transfers: `reduceRetryBatch`/`reduceRetryQueueItem` route items that already have `shareUrl` back to `creating_original` (resume from backend registration) instead of `pending` (re-transfer).
+- **Transfer rate-limit (anti-throttling):** the Rust transfer path (`engine::ports::transfer_account_share`, shared with `transfer_share_command`) enforces a configurable interval between transfer initiations per provider (the shared `TransferRateLimiter`, keyed by platform plus `@proxyId` for proxied accounts). Defaults are 4s for each platform and persisted settings are clamped to a 3s minimum. The wait happens inside the transfer call, so no polling retry is needed. The interval carries across batches but resets on app restart.
+- **Quota refresh (optimistic + sync):** `useApiConnection` exposes `deductQuotaLocally(count)` and `syncQuotaFromBackend()`. After each short link the engine creates, it emits `engine-short-link-created` and `useBatchEngine` calls `deductQuotaLocally(count)` so the displayed "剩余额度" drops immediately without hitting the backend (which would be too frequent during a batch). When a batch fully completes (archived to history), the engine emits `engine-batch-completed` and the hook calls `syncQuotaFromBackend()` once to reconcile the local optimistic count with the real backend value (corrects cumulative drift). Sync failures are silent (local optimistic value retained).
+- **No-API-Key transfer (growth mode):** basic batch transfer does NOT require an API Key — only the drive login. `engine::reducer::needs_backend_registration` returns false when no API Key is stored or the batch has no `ydisksAccountId`; in that case a successful transfer sets the item straight to `done` (skipping `creating_original` / short links) and the batch completes normally. `TasksPage` gates this in UI: when `ydisksAccounts` is empty (no backend), the Ydisks account `SelectField` and `ShortLinkTargets` are disabled and a `Callout` nudges the user to connect for short links; `canSubmit` no longer requires a backend account. Retry avoids duplicate transfers: `reduce_retry_batch`/`reduce_retry_item` (Rust) route items that already have `shareUrl` back to `creating_original` (resume from backend registration) instead of `pending` (re-transfer).
 - Rust calls go through typed wrappers in `src/lib/bridge.ts` (not raw `invoke`), each guarded by `isTauriRuntime()` with errors normalized via `formatBackendError()`. `App.tsx` and components import these wrappers rather than calling `invoke` directly.
 - Event `provider-login-complete` is listened to for async login completion from popup windows.
 - Event `xunlei-review-complete` is listened to by `useXunleiLogin` for automatic resumption after Xunlei secondary verification (creditKey auto-filled → window closed → login retried).
@@ -82,7 +82,10 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
 Modular Rust backend. `lib.rs` exposes the assembly API (`builder()`, `setup(app)`, `invoke_handler![..extra]` macro — the single source of the core command list); all `#[tauri::command]` functions live in `commands.rs` as thin wrappers over business modules.
 
 Module layout:
-- `commands.rs` — 37 `#[tauri::command]` wrappers + `with_db` helper.
+- `registry.rs` — **portable command registry** (Tauri-free): name + camelCase JSON args → handler, `Ctx{state,limiter,engine}`; the single implementation of every command that needs no native window (import, backend, drive/transfer, Xunlei API login, engine, proxies, accounts, settings, persistence). Desktop dispatches via `core_invoke_command`, a server via HTTP.
+- `commands.rs` — desktop-only: `core_invoke_command` + commands that need native windows/dialogs (`open_provider_login_window_command`, `open_xunlei_review_window_command`, `close_xunlei_review_window_command`, `capture_provider_login_command`, `save_text_file_command`, `open_log_dir_command`, `open_console_command`).
+- `engine/` — **batch transfer engine** (Tauri-free, also in headless builds): `model.rs` (camelCase JSON identical to the persisted `items_json`/`logs_json`), `reducer.rs` (pure state transitions, unit-tested; ports of the former TS `batchReducer`/`engine`), `mod.rs` (`BatchEngine`: tick loop + immediate `drive()` after commands, in-flight guards, checkpointed persistence, atomic archive, quota release; side effects behind the `EnginePorts` trait), `ports.rs` (`StatePorts` production impl + `transfer_account_share`, row↔model mapping). Desktop wiring: `engine::start_desktop` (called from `setup`), `EngineHandle` managed state.
+- `events.rs` — `EventSink` trait (desktop → Tauri window events, a server would push SSE); `rt.rs` — runtime-agnostic `spawn`.
 - `types.rs` — domain enums/structs (fully documented).
 - `error.rs` — `BackendClientError` + `backend_error` / `backend_error_with_details`.
 - `config.rs` — URLs, 迅雷 SDK constants, injected JS init scripts.
@@ -102,6 +105,7 @@ Module layout:
 - Transfer & folders: `list_provider_folders_command`, `transfer_quark_share_command`, `transfer_share_command`.
 - Persistence (SQLite): `list_provider_accounts_command`, `upsert_provider_account_command`, `delete_provider_account_command`, `import_legacy_accounts_command`, `save_batch_command`, `load_batches_command`, `delete_batch_command`, `save_history_command`, `load_history_command`.
 - Network: `list_proxies_command`, `upsert_proxy_command`, `delete_proxy_command`, `set_account_network_command`, `list_account_networks_command`. Every account-bound command wraps its work in `with_network(db::load_account_network(..), ..)`; a missing proxy record is an error (never a silent direct fallback). Proxy URLs (with passwords) never reach the frontend — only masked. Limiter key: direct keeps the plain platform key, a proxy appends `@<proxyId>`.
+- Engine: `engine_snapshot_command`, `engine_create_batch_command`, `engine_pause_batch_command`, `engine_continue_batch_command`, `engine_retry_batch_command`, `engine_retry_item_command`, `engine_cancel_batch_command`, `engine_set_available_short_links_command`; events `engine-state`, `engine-history`, `engine-short-link-created`, `engine-batch-completed`, `engine-accounts-changed`, `engine-error`.
 - Utilities: `save_text_file_command` (native save dialog), `open_log_dir_command` (open log dir in file manager).
 
 **Constants:**
@@ -126,13 +130,13 @@ This repo is the open-source **Lite** edition. A separate private **Pro** repo c
 
 ## Important Code Patterns
 
-### Adding a new Tauri command
+### Adding a new command
 
 1. Implement the business logic in the appropriate module under `src-tauri/core/src/` (e.g. `providers/`, `backend/`, `db/`).
-2. Add a thin `#[tauri::command]` wrapper in `src-tauri/core/src/commands.rs`.
-3. Register it in the `invoke_handler!` macro list in `core/src/lib.rs` (this is the only command list; the app crate calls `ydisks_core::invoke_handler![]`).
+2. **Portable command (no native window):** register it in `core/src/registry.rs` with `cmd!(r, "name_command", |c, {arg: Type, ..}| body)` (args are camelCase JSON; `c.state` is the `CoreState`). Nothing else on the Rust side — the desktop reaches it through `core_invoke_command`, a server through HTTP. Add a case to the registry tests.
+3. **Native-window command** (login window, dialog, open folder): add a `#[tauri::command]` in `commands.rs`, list it in the `invoke_handler!` macro in `core/src/lib.rs`, and add its name to `NATIVE_COMMANDS` in `src/lib/transport.ts`. Such commands are unavailable in server mode.
 4. In frontend, define the Rust return type (prefix `Rust`, e.g. `RustQuarkTransferResult`) in `src/lib/types.ts`.
-5. Call via `invoke<Type>('command_name', { args })` inside an `isTauriRuntime()` guard; format errors with `formatBackendError()`.
+5. Call via the typed wrapper in `src/lib/bridge.ts` (`invoke<Type>('command_name', { args })` through `transport.ts`, inside an `isTauriRuntime()` guard); format errors with `formatBackendError()`.
 
 ### Persistence (backend config + SQLite + localStorage migration)
 

@@ -207,3 +207,28 @@ mod tests {
         );
     }
 }
+
+/// 用凭证调用各网盘账户信息接口，归一化返回登录结果（Cookie / 登录名 / Cookie 数量）。
+pub async fn provider_account_info(
+    provider: crate::types::Provider,
+    credential: &str,
+) -> Result<crate::types::ProviderLoginResult, crate::error::BackendClientError> {
+    use crate::types::{Provider, ProviderLoginResult};
+    match provider {
+        Provider::Quark => {
+            let result = quark::quark_account_info(credential).await?;
+            Ok(ProviderLoginResult {
+                cookie: result.cookie,
+                login_name: result.login_name,
+                cookie_count: result.cookie_count,
+            })
+        }
+        Provider::Baidu => baidu::baidu_account_info(credential).await,
+        Provider::Xunlei => xunlei::xunlei_account_info(credential).await,
+        Provider::Unknown => Err(crate::error::backend_error(
+            "provider",
+            -3,
+            "不支持的网盘平台",
+        )),
+    }
+}

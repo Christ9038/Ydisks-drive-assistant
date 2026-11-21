@@ -1,0 +1,1212 @@
+//! 批量转存引擎（Rust 侧的状态机）。
+//!
+//! 引擎拥有全部批次与历史，由后台任务按固定节拍驱动：推进队列项状态、发起转存、
+//! 登记后台原始链接与短链、完成后归档到历史并落库。界面（Tauri 窗口或 Web）只负责
+//! 展示快照和发出创建 / 暂停 / 继续 / 重试 / 取消指令，页面关闭不影响批次继续推进。
+//!
+//! 外部副作用（转存、后台调用、持久化、账号状态）都通过 [`EnginePorts`] 注入，
+//! 所以整套状态机可以用假端口在单测里完整跑通。
+
+pub mod model;
+pub mod ports;
+pub mod reducer;
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::error::BackendClientError;
+use crate::events::EventSink;
+use model::*;
+use reducer::*;
+
+/// 事件名：批次快照变化（负载为 `Vec<Batch>`）。
+pub const EVENT_STATE: &str = "engine-state";
+/// 事件名：历史变化（负载为 `Vec<History>`）。
+pub const EVENT_HISTORY: &str = "engine-history";
+/// 事件名：创建了短链（负载 `{ "count": n }`），界面据此乐观扣减额度。
+pub const EVENT_SHORT_LINK_CREATED: &str = "engine-short-link-created";
+/// 事件名：批次已完成并归档（负载 `{ "id": ... }`），界面据此与线上同步额度。
+pub const EVENT_BATCH_COMPLETED: &str = "engine-batch-completed";
+/// 事件名：网盘账号状态被引擎改变（登录态失效），界面需重新读取账号。
+pub const EVENT_ACCOUNTS_CHANGED: &str = "engine-accounts-changed";
+/// 事件名：需要提示用户的错误（负载 `{ "message": ... }`）。
+pub const EVENT_ERROR: &str = "engine-error";
+
+/// 端口方法返回的异步结果（对象安全，不依赖 `async_trait`）。
+pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 一次转存的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferOutcome {
+    /// 转存后我的网盘的分享链接。
+    pub share_url: String,
+}
+
+/// 引擎的外部副作用。
+pub trait EnginePorts: Send + Sync + 'static {
+    /// 把分享内容转存到目标目录并创建我的网盘分享链接（含按平台限速）。
+    fn transfer(
+        &self,
+        account_id: String,
+        source_url: String,
+        target_folder_ref: String,
+        title: String,
+    ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>>;
+    /// 是否已配置 API Key（决定是否登记后台）。
+    fn api_key_configured(&self) -> PortFuture<'_, bool>;
+    /// 登记后台原始链接，返回其 ID。
+    fn create_original_link(
+        &self,
+        ydisks_account_id: String,
+        title: String,
+        share_url: String,
+    ) -> PortFuture<'_, Result<String, BackendClientError>>;
+    /// 创建一个渠道短链。
+    fn create_short_link(
+        &self,
+        title: String,
+        original_link_id: String,
+        target: ShortLinkTarget,
+    ) -> PortFuture<'_, Result<ShortLinkResult, BackendClientError>>;
+    /// 把网盘账号标记为需要人工处理（登录态失效）。
+    fn mark_account_attention(&self, account_id: String, reason: String) -> PortFuture<'_, ()>;
+    /// 读取已持久化的批次与历史。
+    fn load(&self) -> PortFuture<'_, Result<(Vec<Batch>, Vec<History>), BackendClientError>>;
+    /// 保存（upsert）一个批次。
+    fn save_batch(&self, batch: Batch) -> PortFuture<'_, Result<(), BackendClientError>>;
+    /// 原子地写入历史并删除对应批次。
+    fn archive(
+        &self,
+        batch_id: String,
+        history: History,
+    ) -> PortFuture<'_, Result<(), BackendClientError>>;
+}
+
+/// Tauri 托管的引擎句柄。
+#[cfg(feature = "tauri")]
+pub struct EngineHandle(pub Arc<BatchEngine>);
+
+/// 把引擎事件转发给 Tauri 窗口。
+#[cfg(feature = "tauri")]
+struct TauriEvents(tauri::AppHandle);
+
+#[cfg(feature = "tauri")]
+impl EventSink for TauriEvents {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        use tauri::Emitter;
+        if let Err(error) = self.0.emit(event, payload) {
+            tracing::warn!(event, error = %error, "转发引擎事件失败");
+        }
+    }
+}
+
+/// 用生产端口构造引擎（桌面与服务端共用）；调用方随后 `load()` 并 `start()`。
+pub fn build_engine<S>(
+    state: S,
+    limiter: crate::rate_limit::TransferRateLimiter,
+    events: Arc<dyn EventSink>,
+) -> Arc<BatchEngine>
+where
+    S: crate::state::CoreState + Send + Sync + 'static,
+{
+    BatchEngine::new(
+        Arc::new(ports::StatePorts::new(state, limiter)),
+        events,
+        EngineConfig::default(),
+    )
+}
+
+/// 恢复持久化批次并开始驱动（后台任务）。
+pub fn load_and_start(engine: &Arc<BatchEngine>) {
+    let engine = Arc::clone(engine);
+    crate::rt::spawn(async move {
+        if let Err(error) = engine.load().await {
+            tracing::error!(error = %error, "恢复批次失败");
+        }
+        engine.start();
+    });
+}
+
+/// 桌面端启动引擎：托管句柄、恢复持久化批次并开始驱动。须在数据库初始化之后调用。
+#[cfg(feature = "tauri")]
+pub fn start_desktop(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::Manager;
+    let handle = app.handle().clone();
+    let limiter = handle
+        .state::<crate::rate_limit::TransferRateLimiter>()
+        .inner()
+        .clone();
+    let engine = build_engine(handle.clone(), limiter, Arc::new(TauriEvents(handle)));
+    app.manage(EngineHandle(Arc::clone(&engine)));
+    load_and_start(&engine);
+    Ok(())
+}
+
+/// 引擎配置。
+#[derive(Debug, Clone, Copy)]
+pub struct EngineConfig {
+    /// 推进节拍。默认 1.6 秒，与原前端轮询一致。
+    pub tick: Duration,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_millis(1600),
+        }
+    }
+}
+
+/// 引擎当前状态快照。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// 运行中的批次。
+    pub batches: Vec<Batch>,
+    /// 历史记录。
+    pub histories: Vec<History>,
+}
+
+#[derive(Default)]
+struct Inner {
+    batches: Vec<Batch>,
+    histories: Vec<History>,
+    /// 正在进行外部调用的请求键，保证同一项不会被重复发起。
+    in_flight: HashSet<String>,
+    /// 正在归档的批次。
+    archiving: HashSet<String>,
+    /// 待落库的批次。
+    dirty: HashSet<String>,
+    /// 当前后台剩余短链额度，用于释放等待额度的项。
+    available_short_links: i64,
+    state_changed: bool,
+    history_changed: bool,
+    stopped: bool,
+}
+
+/// 批量转存引擎。
+pub struct BatchEngine {
+    ports: Arc<dyn EnginePorts>,
+    events: Arc<dyn EventSink>,
+    config: EngineConfig,
+    inner: Mutex<Inner>,
+}
+
+/// 一次后台链接创建操作的结果。
+enum LinkOutcome {
+    Original(String),
+    Short(ShortLinkResult),
+    Complete,
+}
+
+impl BatchEngine {
+    /// 创建引擎（尚未加载数据，也未启动驱动循环）。
+    pub fn new(
+        ports: Arc<dyn EnginePorts>,
+        events: Arc<dyn EventSink>,
+        config: EngineConfig,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            ports,
+            events,
+            config,
+            inner: Mutex::new(Inner::default()),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // 锁内只做内存计算，不会 panic；即便毒化也继续使用其中数据。
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 从持久化存储恢复批次与历史（启动时调用一次）。
+    pub async fn load(&self) -> Result<(), BackendClientError> {
+        let (batches, histories) = self.ports.load().await?;
+        {
+            let mut inner = self.lock();
+            if inner.batches.is_empty() {
+                inner.batches = normalize_platform_queues(batches);
+                inner.state_changed = true;
+            }
+            if inner.histories.is_empty() {
+                inner.histories = histories;
+                inner.history_changed = true;
+            }
+        }
+        self.emit_changes();
+        Ok(())
+    }
+
+    /// 当前状态快照。
+    pub fn snapshot(&self) -> Snapshot {
+        let inner = self.lock();
+        Snapshot {
+            batches: inner.batches.clone(),
+            histories: inner.histories.clone(),
+        }
+    }
+
+    /// 启动后台驱动循环。
+    pub fn start(self: &Arc<Self>) {
+        let engine = Arc::clone(self);
+        crate::rt::spawn(async move {
+            loop {
+                tokio::time::sleep(engine.config.tick).await;
+                if engine.lock().stopped {
+                    break;
+                }
+                engine.tick().await;
+            }
+        });
+    }
+
+    /// 停止驱动循环（进行中的外部调用会自然结束）。
+    pub fn stop(&self) {
+        self.lock().stopped = true;
+    }
+
+    // === 对外指令 ===
+
+    /// 创建批次并立即开始驱动。
+    pub fn create_batch(self: &Arc<Self>, draft: BatchDraft) -> Batch {
+        let batch = {
+            let mut inner = self.lock();
+            let batch = create_batch(&draft, &inner.batches);
+            let mut next = vec![batch.clone()];
+            next.extend(inner.batches.drain(..));
+            inner.batches = normalize_platform_queues(next);
+            inner.dirty.insert(batch.id.clone());
+            inner.state_changed = true;
+            // 返回规整后的版本（排队批次的序号可能已更新）。
+            inner
+                .batches
+                .iter()
+                .find(|b| b.id == batch.id)
+                .cloned()
+                .unwrap_or(batch)
+        };
+        self.after_mutation();
+        batch
+    }
+
+    /// 暂停批次。
+    pub fn pause_batch(self: &Arc<Self>, batch_id: &str) {
+        self.update_batch(batch_id, |batch| reduce_pause(batch));
+    }
+
+    /// 继续批次：同平台已有阻塞批次则排队。
+    pub fn continue_batch(self: &Arc<Self>, batch_id: &str) {
+        {
+            let mut inner = self.lock();
+            let Some(provider) = inner
+                .batches
+                .iter()
+                .find(|b| b.id == batch_id)
+                .map(|b| b.provider)
+            else {
+                return;
+            };
+            let blocker = has_same_platform_blocker(&inner.batches, batch_id, provider);
+            let next: Vec<Batch> = inner
+                .batches
+                .iter()
+                .map(|b| {
+                    if b.id == batch_id {
+                        reduce_continue(b, blocker)
+                    } else {
+                        b.clone()
+                    }
+                })
+                .collect();
+            inner.batches = normalize_platform_queues(next);
+            inner.dirty.insert(batch_id.to_string());
+            inner.state_changed = true;
+        }
+        self.after_mutation();
+    }
+
+    /// 重试整批。
+    pub fn retry_batch(self: &Arc<Self>, batch_id: &str) {
+        self.update_batch(batch_id, |batch| reduce_retry_batch(batch));
+    }
+
+    /// 重试单条。
+    pub fn retry_item(self: &Arc<Self>, batch_id: &str, item_id: &str) {
+        let item_id = item_id.to_string();
+        self.update_batch(batch_id, move |batch| reduce_retry_item(batch, &item_id));
+    }
+
+    /// 取消批次：未完成项记为失败并转入历史。批次不存在返回 `Ok(false)`。
+    pub async fn cancel_batch(
+        self: &Arc<Self>,
+        batch_id: &str,
+    ) -> Result<bool, BackendClientError> {
+        let Some(batch) = self
+            .lock()
+            .batches
+            .iter()
+            .find(|b| b.id == batch_id)
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let history = batch_to_history(&batch, HistoryStatus::Failed);
+        self.ports
+            .archive(batch_id.to_string(), history.clone())
+            .await?;
+        {
+            let mut inner = self.lock();
+            inner.histories.insert(0, history);
+            inner.batches.retain(|b| b.id != batch_id);
+            let batches = std::mem::take(&mut inner.batches);
+            inner.batches = normalize_platform_queues(batches);
+            inner.dirty.remove(batch_id);
+            inner.state_changed = true;
+            inner.history_changed = true;
+        }
+        self.after_mutation();
+        Ok(true)
+    }
+
+    /// 更新后台剩余短链额度，并释放等待额度的项。
+    pub fn set_available_short_links(self: &Arc<Self>, available: i64) {
+        {
+            let mut inner = self.lock();
+            inner.available_short_links = available;
+            let mut batches = std::mem::take(&mut inner.batches);
+            let before: Vec<Batch> = batches.clone();
+            release_waiting_quota(&mut batches, available);
+            for (old, new) in before.iter().zip(batches.iter()) {
+                if old != new {
+                    inner.dirty.insert(new.id.clone());
+                    inner.state_changed = true;
+                }
+            }
+            inner.batches = batches;
+        }
+        self.after_mutation();
+    }
+
+    fn update_batch(self: &Arc<Self>, batch_id: &str, updater: impl FnOnce(&Batch) -> Batch) {
+        {
+            let mut inner = self.lock();
+            let Some(index) = inner.batches.iter().position(|b| b.id == batch_id) else {
+                return;
+            };
+            let updated = updater(&inner.batches[index]);
+            inner.batches[index] = updated;
+            let batches = std::mem::take(&mut inner.batches);
+            inner.batches = normalize_platform_queues(batches);
+            inner.dirty.insert(batch_id.to_string());
+            inner.state_changed = true;
+        }
+        self.after_mutation();
+    }
+
+    /// 指令执行后：广播变化并立即评估一次副作用，不必等下一个节拍。
+    fn after_mutation(self: &Arc<Self>) {
+        self.emit_changes();
+        // 立刻落库，不等下一个节拍：否则刚创建批次就关闭应用会丢失它。
+        let engine = Arc::clone(self);
+        crate::rt::spawn(async move { engine.save_dirty().await });
+        self.drive();
+    }
+
+    // === 驱动 ===
+
+    /// 一个节拍：推进各批次状态，落库，广播，发起副作用。
+    pub async fn tick(self: &Arc<Self>) {
+        {
+            let mut inner = self.lock();
+            let advanced: Vec<Batch> = inner.batches.iter().map(advance_local_batch).collect();
+            let next = normalize_platform_queues(advanced);
+            for (old, new) in inner.batches.clone().iter().zip(next.iter()) {
+                if old != new {
+                    inner.dirty.insert(new.id.clone());
+                    inner.state_changed = true;
+                }
+            }
+            inner.batches = next;
+        }
+        self.save_dirty().await;
+        self.emit_changes();
+        self.drive();
+    }
+
+    /// 评估并发起副作用：转存、后台链接、完成归档。只在锁内做决策，外部调用都在新任务里。
+    pub fn drive(self: &Arc<Self>) {
+        let mut transfers = Vec::new();
+        let mut links = Vec::new();
+        let mut completions = Vec::new();
+        {
+            let mut inner = self.lock();
+            let ids: Vec<String> = inner.batches.iter().map(|b| b.id.clone()).collect();
+            for id in ids {
+                let Some(batch) = inner.batches.iter().find(|b| b.id == id).cloned() else {
+                    continue;
+                };
+                if batch.local_engine && batch.status == BatchStatus::Running {
+                    if let Some(item) = find_item_to_transfer(&batch).cloned() {
+                        let key = format!("transfer:{}:{}", batch.id, item.id);
+                        if inner.in_flight.insert(key.clone()) {
+                            push_log(
+                                &mut inner,
+                                &batch.id,
+                                Tone::Info,
+                                "开始转存到我的网盘",
+                                Some(&item.title),
+                            );
+                            transfers.push((
+                                key,
+                                batch.id.clone(),
+                                item,
+                                batch.target_folder_ref.clone(),
+                            ));
+                        }
+                    }
+                    if let Some(item) = find_item_to_shortlink(&batch).cloned() {
+                        let key = format!("{}:{}", batch.id, item.id);
+                        if inner.in_flight.insert(key.clone()) {
+                            let completed: HashSet<String> = item
+                                .short_links
+                                .iter()
+                                .flatten()
+                                .map(|l| {
+                                    format!(
+                                        "{}:{}",
+                                        l.channel_id.clone().unwrap_or_default(),
+                                        l.domain
+                                    )
+                                })
+                                .collect();
+                            let next_target = batch
+                                .short_link_targets
+                                .iter()
+                                .find(|t| {
+                                    !completed.contains(&format!("{}:{}", t.channel_id, t.domain))
+                                })
+                                .cloned();
+                            let creating_original = item.original_link_id.is_none();
+                            let message = if creating_original {
+                                "开始登记后台原始链接".to_string()
+                            } else if let Some(target) = &next_target {
+                                format!("开始创建渠道短链：{}", target.channel_name)
+                            } else {
+                                "后台链接创建完成".to_string()
+                            };
+                            push_log(
+                                &mut inner,
+                                &batch.id,
+                                Tone::Info,
+                                message,
+                                Some(&item.title),
+                            );
+                            let step = if creating_original {
+                                "当前处理：登记后台原始链接".to_string()
+                            } else if let Some(target) = &next_target {
+                                format!("当前处理：创建 {} 短链", target.channel_name)
+                            } else {
+                                "后台链接创建完成".to_string()
+                            };
+                            let status = if creating_original {
+                                TaskStatus::CreatingOriginal
+                            } else {
+                                TaskStatus::CreatingShortlink
+                            };
+                            apply_item(&mut inner, &batch.id, &item.id, move |current| QueueItem {
+                                status,
+                                step,
+                                progress: 85.0,
+                                ..current
+                            });
+                            links.push((
+                                key,
+                                batch.id.clone(),
+                                item,
+                                next_target,
+                                batch.ydisks_account_id.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+            let complete: Vec<Batch> = inner
+                .batches
+                .iter()
+                .filter(|b| is_batch_complete(b))
+                .cloned()
+                .collect();
+            for batch in complete {
+                if inner.archiving.insert(batch.id.clone()) {
+                    completions.push(batch);
+                }
+            }
+        }
+        for (key, batch_id, item, folder) in transfers {
+            let engine = Arc::clone(self);
+            crate::rt::spawn(async move { engine.run_transfer(key, batch_id, item, folder).await });
+        }
+        for (key, batch_id, item, target, ydisks_account_id) in links {
+            let engine = Arc::clone(self);
+            crate::rt::spawn(async move {
+                engine
+                    .run_link(key, batch_id, item, target, ydisks_account_id)
+                    .await
+            });
+        }
+        for batch in completions {
+            let engine = Arc::clone(self);
+            crate::rt::spawn(async move { engine.run_archive(batch).await });
+        }
+        self.emit_changes();
+    }
+
+    async fn run_transfer(
+        self: Arc<Self>,
+        key: String,
+        batch_id: String,
+        item: QueueItem,
+        target_folder_ref: String,
+    ) {
+        let account_id = item.account_id.clone().unwrap_or_default();
+        let result = if item.provider == ProviderTag::Unknown {
+            Err(crate::error::backend_error(
+                "transfer",
+                -3,
+                "无法识别网盘平台",
+            ))
+        } else {
+            self.ports
+                .transfer(
+                    account_id.clone(),
+                    item.source_url.clone(),
+                    target_folder_ref,
+                    item.title.clone(),
+                )
+                .await
+        };
+        match result {
+            Ok(outcome) => {
+                let configured = self.ports.api_key_configured().await;
+                let mut inner = self.lock();
+                if inner.batches.iter().any(|b| b.id == batch_id) {
+                    push_log(
+                        &mut inner,
+                        &batch_id,
+                        Tone::Success,
+                        format!("转存完成：{}", outcome.share_url),
+                        Some(&item.title),
+                    );
+                    let batch = inner.batches.iter().find(|b| b.id == batch_id).cloned();
+                    if let Some(batch) = batch {
+                        if configured && batch.ydisks_account_id.trim().is_empty() {
+                            push_log(
+                                &mut inner,
+                                &batch_id,
+                                Tone::Warning,
+                                "已连接 Ydisks，但本批次未绑定后台账号，跳过原始链接登记",
+                                Some(&item.title),
+                            );
+                        }
+                        // 仅转存模式（无 API Key 或未绑定后台账号）直接完成；否则交给后台登记。
+                        let next = derive_transfer_success(&batch, configured);
+                        let share_url = outcome.share_url.clone();
+                        apply_item(&mut inner, &batch_id, &item.id, move |current| QueueItem {
+                            error: None,
+                            progress: next.progress,
+                            share_url: Some(share_url),
+                            status: next.status,
+                            step: next.step,
+                            ..current
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                let message = format_backend_error(&error);
+                tracing::error!(batch_id = %batch_id, item_id = %item.id, title = %item.title, message = %message, "[Ydisks Transfer] 转存失败");
+                let auth_error = is_credential_error_message(&message);
+                let exists = self.lock().batches.iter().any(|b| b.id == batch_id);
+                if exists {
+                    if auth_error && !account_id.is_empty() {
+                        self.ports
+                            .mark_account_attention(account_id.clone(), message.clone())
+                            .await;
+                        self.events
+                            .emit(EVENT_ACCOUNTS_CHANGED, serde_json::json!({}));
+                    }
+                    let mut inner = self.lock();
+                    push_log(
+                        &mut inner,
+                        &batch_id,
+                        Tone::Danger,
+                        format!("转存失败：{message}"),
+                        Some(&item.title),
+                    );
+                    let failure = message.clone();
+                    apply_item(&mut inner, &batch_id, &item.id, move |current| QueueItem {
+                        error: Some(failure),
+                        progress: 45.0,
+                        status: if auth_error {
+                            TaskStatus::ManualRequired
+                        } else {
+                            TaskStatus::WaitingRetry
+                        },
+                        step: if auth_error {
+                            "等待人工处理"
+                        } else {
+                            "等待重试"
+                        }
+                        .to_string(),
+                        ..current
+                    });
+                }
+            }
+        }
+        self.finish_effect(&key).await;
+    }
+
+    async fn run_link(
+        self: Arc<Self>,
+        key: String,
+        batch_id: String,
+        item: QueueItem,
+        next_target: Option<ShortLinkTarget>,
+        ydisks_account_id: String,
+    ) {
+        let operation: Result<LinkOutcome, BackendClientError> = if item.original_link_id.is_none()
+        {
+            self.ports
+                .create_original_link(
+                    ydisks_account_id,
+                    item.title.clone(),
+                    item.share_url
+                        .clone()
+                        .unwrap_or_else(|| item.source_url.clone()),
+                )
+                .await
+                .map(LinkOutcome::Original)
+        } else if let Some(target) = next_target.clone() {
+            self.ports
+                .create_short_link(
+                    item.title.clone(),
+                    item.original_link_id.clone().unwrap_or_default(),
+                    target,
+                )
+                .await
+                .map(LinkOutcome::Short)
+        } else {
+            Ok(LinkOutcome::Complete)
+        };
+        match operation {
+            Ok(outcome) => {
+                let mut short_created = false;
+                let existing = self
+                    .lock()
+                    .batches
+                    .iter()
+                    .find(|b| b.id == batch_id)
+                    .cloned();
+                let Some(batch) = existing else {
+                    // 批次已被取消或归档，丢弃结果。
+                    self.finish_effect(&key).await;
+                    return;
+                };
+                {
+                    let mut inner = self.lock();
+                    match outcome {
+                        LinkOutcome::Original(original_link_id) => {
+                            apply_item(&mut inner, &batch_id, &item.id, move |current| QueueItem {
+                                original_link_id: Some(original_link_id),
+                                status: TaskStatus::CreatingShortlink,
+                                progress: 75.0,
+                                step: "原始链接已登记".to_string(),
+                                ..current
+                            });
+                        }
+                        other => {
+                            let current_links = batch
+                                .items
+                                .iter()
+                                .find(|i| i.id == item.id)
+                                .and_then(|i| i.short_links.clone())
+                                .unwrap_or_default();
+                            let mut short_links = current_links;
+                            if let LinkOutcome::Short(link) = other {
+                                short_created = true;
+                                short_links.push(link);
+                            }
+                            let complete = next_target.is_none()
+                                || short_links.len() >= batch.short_link_targets.len();
+                            let target_name = next_target
+                                .as_ref()
+                                .map(|t| t.channel_name.clone())
+                                .unwrap_or_default();
+                            push_log(
+                                &mut inner,
+                                &batch_id,
+                                Tone::Success,
+                                if complete {
+                                    format!("后台创建完成：{} 个短链", short_links.len())
+                                } else {
+                                    format!("渠道短链创建完成：{target_name}")
+                                },
+                                Some(&item.title),
+                            );
+                            apply_item(&mut inner, &batch_id, &item.id, move |current| QueueItem {
+                                error: None,
+                                progress: if complete { 100.0 } else { 85.0 },
+                                short_url: short_links.first().map(|l| l.short_url.clone()),
+                                step: if complete {
+                                    if short_links.is_empty() {
+                                        "原始链接登记完成"
+                                    } else {
+                                        "短链创建完成"
+                                    }
+                                } else {
+                                    "继续创建渠道短链"
+                                }
+                                .to_string(),
+                                status: if complete {
+                                    TaskStatus::Done
+                                } else {
+                                    TaskStatus::CreatingShortlink
+                                },
+                                short_links: Some(short_links),
+                                ..current
+                            });
+                        }
+                    }
+                }
+                if short_created {
+                    self.events
+                        .emit(EVENT_SHORT_LINK_CREATED, serde_json::json!({ "count": 1 }));
+                }
+                // 先把检查点落库，再释放请求键，保证下一阶段不会跑在未持久化的状态上。
+                self.save_dirty().await;
+            }
+            Err(error) => {
+                let message = format_backend_error(&error);
+                tracing::error!(batch_id = %batch_id, item_id = %item.id, title = %item.title, message = %message, "[Ydisks Transfer] 后台链接创建失败");
+                let mut inner = self.lock();
+                if inner.batches.iter().any(|b| b.id == batch_id) {
+                    push_log(
+                        &mut inner,
+                        &batch_id,
+                        Tone::Danger,
+                        format!("后台创建失败：{message}"),
+                        Some(&item.title),
+                    );
+                    apply_item(&mut inner, &batch_id, &item.id, move |current| QueueItem {
+                        error: Some(message),
+                        progress: 70.0,
+                        status: TaskStatus::WaitingRetry,
+                        step: "等待重试".to_string(),
+                        ..current
+                    });
+                }
+            }
+        }
+        self.finish_effect(&key).await;
+    }
+
+    async fn run_archive(self: Arc<Self>, batch: Batch) {
+        let history = batch_to_history(&batch, HistoryStatus::Success);
+        match self.ports.archive(batch.id.clone(), history.clone()).await {
+            Ok(()) => {
+                {
+                    let mut inner = self.lock();
+                    if !inner.histories.iter().any(|h| h.id == history.id) {
+                        inner.histories.insert(0, history);
+                    }
+                    inner.batches.retain(|b| b.id != batch.id);
+                    let batches = std::mem::take(&mut inner.batches);
+                    inner.batches = normalize_platform_queues(batches);
+                    inner.dirty.remove(&batch.id);
+                    inner.archiving.remove(&batch.id);
+                    inner.state_changed = true;
+                    inner.history_changed = true;
+                }
+                self.events
+                    .emit(EVENT_BATCH_COMPLETED, serde_json::json!({ "id": batch.id }));
+            }
+            Err(error) => {
+                tracing::warn!(batch_id = %batch.id, error = %error, "归档批次失败");
+                self.lock().archiving.remove(&batch.id);
+                self.events.emit(
+                    EVENT_ERROR,
+                    serde_json::json!({ "message": "批次已完成，但归档失败，将自动重试" }),
+                );
+            }
+        }
+        self.finish_effect("").await;
+    }
+
+    /// 一个副作用结束后：释放请求键，落库，广播，并立刻评估下一步。
+    async fn finish_effect(self: &Arc<Self>, key: &str) {
+        self.save_dirty().await;
+        self.lock().in_flight.remove(key);
+        self.emit_changes();
+        self.drive();
+    }
+
+    /// 把待落库的批次写入存储；失败的保留到下次重试。
+    async fn save_dirty(&self) {
+        let pending: Vec<Batch> = {
+            let mut inner = self.lock();
+            let ids: Vec<String> = inner.dirty.drain().collect();
+            ids.iter()
+                .filter_map(|id| inner.batches.iter().find(|b| &b.id == id).cloned())
+                .collect()
+        };
+        for batch in pending {
+            let id = batch.id.clone();
+            if let Err(error) = self.ports.save_batch(batch).await {
+                tracing::warn!(batch_id = %id, error = %error, "保存批次失败");
+                self.lock().dirty.insert(id);
+            }
+        }
+    }
+
+    /// 有变化时广播批次与历史快照。
+    fn emit_changes(&self) {
+        let (batches, histories) = {
+            let mut inner = self.lock();
+            let batches = std::mem::take(&mut inner.state_changed).then(|| inner.batches.clone());
+            let histories =
+                std::mem::take(&mut inner.history_changed).then(|| inner.histories.clone());
+            (batches, histories)
+        };
+        if let Some(batches) = batches {
+            self.events.emit(
+                EVENT_STATE,
+                serde_json::to_value(batches).unwrap_or_default(),
+            );
+        }
+        if let Some(histories) = histories {
+            self.events.emit(
+                EVENT_HISTORY,
+                serde_json::to_value(histories).unwrap_or_default(),
+            );
+        }
+    }
+}
+
+/// 在锁内给批次追加日志（最多保留 80 条）。
+fn push_log(
+    inner: &mut Inner,
+    batch_id: &str,
+    tone: Tone,
+    message: impl Into<String>,
+    item_title: Option<&str>,
+) {
+    if let Some(batch) = inner.batches.iter_mut().find(|b| b.id == batch_id) {
+        batch.logs = prepend_log(&batch.logs, make_log(tone, message, item_title));
+        batch.updated_at = "刚刚".to_string();
+        inner.dirty.insert(batch_id.to_string());
+        inner.state_changed = true;
+    }
+}
+
+/// 在锁内更新一个队列项并重算批次派生字段。
+fn apply_item(
+    inner: &mut Inner,
+    batch_id: &str,
+    item_id: &str,
+    updater: impl FnOnce(QueueItem) -> QueueItem,
+) {
+    let Some(index) = inner.batches.iter().position(|b| b.id == batch_id) else {
+        return;
+    };
+    let updated = reduce_queue_item_update(&inner.batches[index], item_id, updater);
+    inner.batches[index] = updated;
+    let batches = std::mem::take(&mut inner.batches);
+    inner.batches = normalize_platform_queues(batches);
+    inner.dirty.insert(batch_id.to_string());
+    inner.state_changed = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::testing::RecordingEvents;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct FakePorts {
+        api_key: bool,
+        transfer_error: Option<&'static str>,
+        transfers: AtomicUsize,
+        originals: AtomicUsize,
+        shorts: AtomicUsize,
+        saved: Mutex<Vec<String>>,
+        archived: Mutex<Vec<String>>,
+        attention: Mutex<Vec<String>>,
+    }
+
+    impl EnginePorts for FakePorts {
+        fn transfer(
+            &self,
+            _a: String,
+            _s: String,
+            _f: String,
+            _t: String,
+        ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
+            Box::pin(async move {
+                self.transfers.fetch_add(1, Ordering::SeqCst);
+                match self.transfer_error {
+                    Some(message) => Err(crate::error::backend_error("transfer", 500, message)),
+                    None => Ok(TransferOutcome {
+                        share_url: "https://pan.quark.cn/s/mine".into(),
+                    }),
+                }
+            })
+        }
+        fn api_key_configured(&self) -> PortFuture<'_, bool> {
+            Box::pin(async move { self.api_key })
+        }
+        fn create_original_link(
+            &self,
+            _a: String,
+            _t: String,
+            _s: String,
+        ) -> PortFuture<'_, Result<String, BackendClientError>> {
+            Box::pin(async move {
+                self.originals.fetch_add(1, Ordering::SeqCst);
+                Ok("L1".into())
+            })
+        }
+        fn create_short_link(
+            &self,
+            _t: String,
+            _o: String,
+            target: ShortLinkTarget,
+        ) -> PortFuture<'_, Result<ShortLinkResult, BackendClientError>> {
+            Box::pin(async move {
+                self.shorts.fetch_add(1, Ordering::SeqCst);
+                Ok(ShortLinkResult {
+                    channel_id: Some(target.channel_id.clone()),
+                    channel_name: target.channel_name,
+                    domain: target.domain,
+                    short_url: format!("https://s/{}", target.channel_id),
+                })
+            })
+        }
+        fn mark_account_attention(&self, id: String, _r: String) -> PortFuture<'_, ()> {
+            Box::pin(async move { self.attention.lock().unwrap().push(id) })
+        }
+        fn load(&self) -> PortFuture<'_, Result<(Vec<Batch>, Vec<History>), BackendClientError>> {
+            Box::pin(async move { Ok((vec![], vec![])) })
+        }
+        fn save_batch(&self, batch: Batch) -> PortFuture<'_, Result<(), BackendClientError>> {
+            Box::pin(async move {
+                self.saved.lock().unwrap().push(batch.id);
+                Ok(())
+            })
+        }
+        fn archive(
+            &self,
+            id: String,
+            _h: History,
+        ) -> PortFuture<'_, Result<(), BackendClientError>> {
+            Box::pin(async move {
+                self.archived.lock().unwrap().push(id);
+                Ok(())
+            })
+        }
+    }
+
+    fn target(id: &str) -> ShortLinkTarget {
+        ShortLinkTarget {
+            id: id.into(),
+            channel_id: id.into(),
+            channel_name: id.into(),
+            domain: "d".into(),
+            ydisks_account_id: "y".into(),
+            ydisks_account_name: "Y".into(),
+            enabled: true,
+        }
+    }
+
+    fn draft(ydisks: &str, targets: Vec<ShortLinkTarget>, count: usize) -> BatchDraft {
+        BatchDraft {
+            provider: ProviderTag::Quark,
+            provider_account_id: "acc".into(),
+            provider_account_name: "a".into(),
+            ydisks_account_id: ydisks.into(),
+            ydisks_account_name: "Y".into(),
+            target_folder_ref: "r".into(),
+            short_link_targets: targets,
+            resources: (0..count)
+                .map(|i| ImportItem {
+                    id: format!("I-{i}"),
+                    provider: ProviderTag::Quark,
+                    account_id: None,
+                    source_url: format!("https://pan.quark.cn/s/{i}"),
+                    title: format!("t{i}"),
+                    valid: true,
+                    duplicated: None,
+                })
+                .collect(),
+            executable: count,
+            waiting_quota: 0,
+        }
+    }
+
+    fn engine(ports: Arc<FakePorts>) -> (Arc<BatchEngine>, Arc<RecordingEvents>) {
+        let events = Arc::new(RecordingEvents::default());
+        (
+            BatchEngine::new(ports, events.clone(), EngineConfig::default()),
+            events,
+        )
+    }
+
+    /// 反复驱动节拍，直到条件成立（最多约 2 秒）。
+    async fn until(engine: &Arc<BatchEngine>, done: impl Fn(&Snapshot) -> bool) {
+        for _ in 0..200 {
+            engine.tick().await;
+            if done(&engine.snapshot()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("引擎未在预期时间内到达目标状态：{:?}", engine.snapshot());
+    }
+
+    #[tokio::test]
+    async fn transfer_only_batch_completes_into_history() {
+        let ports = Arc::new(FakePorts::default());
+        let (engine, events) = engine(ports.clone());
+        engine.create_batch(draft("", vec![], 2));
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
+        let snap = engine.snapshot();
+        assert_eq!(snap.histories[0].status, HistoryStatus::Success);
+        assert_eq!(snap.histories[0].completed, 2);
+        assert_eq!(ports.transfers.load(Ordering::SeqCst), 2);
+        assert_eq!(ports.originals.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.archived.lock().unwrap().len(), 1);
+        assert_eq!(events.count(EVENT_BATCH_COMPLETED), 1);
+    }
+
+    #[tokio::test]
+    async fn created_batch_is_persisted_immediately_without_waiting_for_a_tick() {
+        let ports = Arc::new(FakePorts::default());
+        let (engine, _) = engine(ports.clone());
+        let batch = engine.create_batch(draft("", vec![], 1));
+        // 不调用 tick：只让后台落库任务有机会运行。
+        for _ in 0..50 {
+            if ports.saved.lock().unwrap().contains(&batch.id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("创建批次后没有立刻落库，关闭应用会丢失它");
+    }
+
+    #[tokio::test]
+    async fn registered_batch_creates_original_and_every_short_link() {
+        let ports = Arc::new(FakePorts {
+            api_key: true,
+            ..Default::default()
+        });
+        let (engine, events) = engine(ports.clone());
+        engine.create_batch(draft("y", vec![target("a"), target("b")], 1));
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
+        let history = &engine.snapshot().histories[0];
+        let links = history.items[0].short_links.as_ref().unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(history.items[0].short_url.as_deref(), Some("https://s/a"));
+        assert_eq!(ports.originals.load(Ordering::SeqCst), 1);
+        assert_eq!(ports.shorts.load(Ordering::SeqCst), 2);
+        assert_eq!(events.count(EVENT_SHORT_LINK_CREATED), 2);
+    }
+
+    #[tokio::test]
+    async fn transfer_failure_waits_for_retry_then_resumes() {
+        let ports = Arc::new(FakePorts {
+            transfer_error: Some("网络错误"),
+            ..Default::default()
+        });
+        let (engine, _) = engine(ports.clone());
+        let batch = engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| {
+            s.batches[0].items[0].status == TaskStatus::WaitingRetry
+        })
+        .await;
+        assert_eq!(
+            engine.snapshot().batches[0].items[0].error.as_deref(),
+            Some("transfer: 网络错误（500）")
+        );
+        assert!(ports.attention.lock().unwrap().is_empty());
+        engine.retry_batch(&batch.id);
+        assert_eq!(
+            engine.snapshot().batches[0].items[0].status,
+            TaskStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn credential_failure_requires_manual_and_flags_account() {
+        let ports = Arc::new(FakePorts {
+            transfer_error: Some("Cookie 已失效"),
+            ..Default::default()
+        });
+        let (engine, events) = engine(ports.clone());
+        engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| {
+            s.batches[0].items[0].status == TaskStatus::ManualRequired
+        })
+        .await;
+        assert_eq!(ports.attention.lock().unwrap().as_slice(), ["acc"]);
+        assert_eq!(events.count(EVENT_ACCOUNTS_CHANGED), 1);
+    }
+
+    #[tokio::test]
+    async fn cancel_archives_as_failed_and_promotes_queue() {
+        let ports = Arc::new(FakePorts {
+            transfer_error: Some("网络错误"),
+            ..Default::default()
+        });
+        let (engine, _) = engine(ports);
+        let first = engine.create_batch(draft("", vec![], 1));
+        let second = engine.create_batch(draft("", vec![], 1));
+        assert_eq!(
+            engine
+                .snapshot()
+                .batches
+                .iter()
+                .find(|b| b.id == second.id)
+                .unwrap()
+                .status,
+            BatchStatus::Queued
+        );
+        assert!(engine.cancel_batch(&first.id).await.unwrap());
+        let snap = engine.snapshot();
+        assert_eq!(snap.histories[0].status, HistoryStatus::Failed);
+        assert_eq!(snap.batches.len(), 1);
+        assert_eq!(snap.batches[0].status, BatchStatus::Running);
+        assert!(!engine.cancel_batch("missing").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn pause_stops_progress() {
+        let ports = Arc::new(FakePorts::default());
+        let (engine, _) = engine(ports.clone());
+        let batch = engine.create_batch(draft("", vec![], 1));
+        engine.pause_batch(&batch.id);
+        for _ in 0..5 {
+            engine.tick().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(ports.transfers.load(Ordering::SeqCst), 0);
+        engine.continue_batch(&batch.id);
+        until(&engine, |s| s.histories.len() == 1).await;
+    }
+}

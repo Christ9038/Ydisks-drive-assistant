@@ -5,7 +5,7 @@
 //! `openXunleiPasswordLogin` / `openXunleiAuthorization` 暴露给 App 的 `handleProviderAdd` /
 //! `handleProviderLogin` / `handleProviderCheck` 调用（这些处理需访问完整账号列表与登录捕获逻辑）。
 
-import { listen } from '@tauri-apps/api/event';
+import { listen } from '../lib/transport';
 import { useEffect, useState } from 'react';
 
 import {

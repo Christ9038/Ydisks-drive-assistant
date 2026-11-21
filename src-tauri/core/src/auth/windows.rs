@@ -37,7 +37,7 @@ pub fn xunlei_review_window_label(url: &str) -> String {
 }
 
 /// 返回指定网盘采集 Cookie 时需要遍历的 URL 列表（夸克覆盖多子域，百度覆盖主站）。
-pub fn provider_cookie_urls(provider: Provider) -> Vec<tauri::Url> {
+pub fn provider_cookie_urls(provider: Provider) -> Vec<url::Url> {
     let urls: &[&str] = match provider {
         Provider::Quark => &[
             "https://pan.quark.cn/",
@@ -61,12 +61,12 @@ pub fn provider_cookie_urls(provider: Provider) -> Vec<tauri::Url> {
         _ => &[],
     };
     urls.iter()
-        .filter_map(|url| tauri::Url::parse(url).ok())
+        .filter_map(|url| url::Url::parse(url).ok())
         .collect()
 }
 
 /// 判断导航 URL 是否表示该网盘登录成功（夸克命中 `/list`，百度命中 `/disk/` 或 `/mbox/`）。
-pub fn provider_login_success_url(provider: Provider, url: &tauri::Url) -> bool {
+pub fn provider_login_success_url(provider: Provider, url: &url::Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     let path = url.path();
     let full_url = url.as_str();
@@ -209,45 +209,45 @@ mod tests {
         // Quark: /list path
         assert!(provider_login_success_url(
             Provider::Quark,
-            &tauri::Url::parse("https://pan.quark.cn/list").unwrap(),
+            &url::Url::parse("https://pan.quark.cn/list").unwrap(),
         ));
         // Quark: #/list fragment
         assert!(provider_login_success_url(
             Provider::Quark,
-            &tauri::Url::parse("https://pan.quark.cn/#/list").unwrap(),
+            &url::Url::parse("https://pan.quark.cn/#/list").unwrap(),
         ));
         // Quark: unrelated path
         assert!(!provider_login_success_url(
             Provider::Quark,
-            &tauri::Url::parse("https://pan.quark.cn/").unwrap(),
+            &url::Url::parse("https://pan.quark.cn/").unwrap(),
         ));
 
         // Baidu: /disk/ path
         assert!(provider_login_success_url(
             Provider::Baidu,
-            &tauri::Url::parse("https://pan.baidu.com/disk/home").unwrap(),
+            &url::Url::parse("https://pan.baidu.com/disk/home").unwrap(),
         ));
         // Baidu: /mbox/ path
         assert!(provider_login_success_url(
             Provider::Baidu,
-            &tauri::Url::parse("https://pan.baidu.com/mbox/1").unwrap(),
+            &url::Url::parse("https://pan.baidu.com/mbox/1").unwrap(),
         ));
         // Baidu: unrelated path
         assert!(!provider_login_success_url(
             Provider::Baidu,
-            &tauri::Url::parse("https://pan.baidu.com/").unwrap(),
+            &url::Url::parse("https://pan.baidu.com/").unwrap(),
         ));
 
         // Xunlei never matches
         assert!(!provider_login_success_url(
             Provider::Xunlei,
-            &tauri::Url::parse("https://pan.xunlei.com/list").unwrap(),
+            &url::Url::parse("https://pan.xunlei.com/list").unwrap(),
         ));
 
         // Cross-provider: quark success URL is not a baidu success
         assert!(!provider_login_success_url(
             Provider::Baidu,
-            &tauri::Url::parse("https://pan.quark.cn/list").unwrap(),
+            &url::Url::parse("https://pan.quark.cn/list").unwrap(),
         ));
     }
 

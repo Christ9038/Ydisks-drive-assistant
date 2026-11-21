@@ -368,7 +368,8 @@ mod tests {
         let target = "http://panflow-proxy-test.invalid/api/ping";
 
         // 不在作用域内：直连，目标域名不可解析，请求必须失败（证明没有被代理）。
-        let direct = crate::http::client::run_http_request("GET", target, &[], None, "t", 3, "x").await;
+        let direct =
+            crate::http::client::run_http_request("GET", target, &[], None, "t", 3, "x").await;
         assert!(direct.is_err(), "直连不应成功");
 
         let url = parse_proxy_url(&format!("http://127.0.0.1:{port}")).unwrap();

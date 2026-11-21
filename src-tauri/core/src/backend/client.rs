@@ -7,6 +7,76 @@ use crate::config::{DEFAULT_CONSOLE_API_BASE, QUOTA_LIMITED_CODE};
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::run_http_request;
 
+/// 调用后台使用的凭证：Lite 用 API Key（`X-API-Key`），Pro 服务用 Ydisks 账户会话令牌（`Authorization: Bearer`）。
+///
+/// 后台对绝大多数接口两种凭证等价（权益按用户计算）。`From<&str>` 默认按 API Key 处理，
+/// 所以既有调用点传 `&str` 无需修改。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendAuth<'a> {
+    /// 控制台 API Key。
+    ApiKey(&'a str),
+    /// 账户会话 Access Token。
+    Bearer(&'a str),
+}
+
+impl<'a> From<&'a str> for BackendAuth<'a> {
+    fn from(value: &'a str) -> Self {
+        BackendAuth::ApiKey(value)
+    }
+}
+
+impl<'a> From<&'a String> for BackendAuth<'a> {
+    fn from(value: &'a String) -> Self {
+        BackendAuth::ApiKey(value.as_str())
+    }
+}
+
+/// 持有所有权的后台凭证，由 [`crate::state::CredentialSource`] 或本地 API Key 设置产生。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnedAuth {
+    /// 控制台 API Key。
+    ApiKey(String),
+    /// 账户会话 Access Token。
+    Bearer(String),
+}
+
+impl<'a> From<&'a OwnedAuth> for BackendAuth<'a> {
+    fn from(value: &'a OwnedAuth) -> Self {
+        match value {
+            OwnedAuth::ApiKey(key) => BackendAuth::ApiKey(key),
+            OwnedAuth::Bearer(token) => BackendAuth::Bearer(token),
+        }
+    }
+}
+
+impl BackendAuth<'_> {
+    /// 凭证是否为空白（未配置）。
+    pub fn is_blank(&self) -> bool {
+        match self {
+            BackendAuth::ApiKey(value) | BackendAuth::Bearer(value) => value.trim().is_empty(),
+        }
+    }
+
+    /// 校验凭证非空白；空白时返回 `auth` 阶段错误（API Key 与账户登录各有对应提示）。
+    pub fn require(&self) -> Result<(), BackendClientError> {
+        self.header().map(|_| ())
+    }
+
+    /// 对应的 HTTP 请求头；空白凭证返回 `auth` 阶段错误。
+    fn header(&self) -> Result<String, BackendClientError> {
+        match self {
+            BackendAuth::ApiKey(value) if !value.trim().is_empty() => {
+                Ok(format!("X-API-Key: {}", value.trim()))
+            }
+            BackendAuth::Bearer(value) if !value.trim().is_empty() => {
+                Ok(format!("Authorization: Bearer {}", value.trim()))
+            }
+            BackendAuth::ApiKey(_) => Err(backend_error("auth", 1001, "请先填写 API Key")),
+            BackendAuth::Bearer(_) => Err(backend_error("auth", 1001, "请先登录 Ydisks 账户")),
+        }
+    }
+}
+
 /// 后台响应信封。
 #[derive(Debug, serde::Deserialize)]
 pub struct ApiEnvelope {
@@ -41,30 +111,28 @@ fn parse_api_success(envelope: ApiEnvelope, stage: &str) -> Result<Value, Backen
 
 /// 发起后台 JSON 请求（默认 45s 超时）。
 ///
-/// 序列化请求体、附带 `X-API-Key` 头并解析 `{ code, message, data }` 信封。
-/// `api_key` 为空时立即返回 `auth` 阶段错误；`stage` 用于错误归类。
+/// 序列化请求体、附带凭证头（`X-API-Key` 或 `Authorization: Bearer`）并解析 `{ code, message, data }` 信封。
+/// 凭证为空时立即返回 `auth` 阶段错误；`stage` 用于错误归类。
 pub async fn run_backend_json_request<T: Serialize>(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     method: &str,
     path: &str,
     body: Option<&T>,
     stage: &str,
 ) -> Result<Value, BackendClientError> {
-    run_backend_json_request_with_timeout(api_key, method, path, body, stage, 45).await
+    run_backend_json_request_with_timeout(auth, method, path, body, stage, 45).await
 }
 
 /// 发起后台 JSON 请求，可指定 `max_time`（秒）超时；其余行为同 [`run_backend_json_request`]。
 pub async fn run_backend_json_request_with_timeout<T: Serialize>(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     method: &str,
     path: &str,
     body: Option<&T>,
     stage: &str,
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
-    if api_key.trim().is_empty() {
-        return Err(backend_error("auth", 1001, "请先填写 API Key"));
-    }
+    let auth_header = auth.into().header()?;
 
     let url = format!("{}{}", console_api_base(), path);
     let body = body
@@ -79,7 +147,7 @@ pub async fn run_backend_json_request_with_timeout<T: Serialize>(
         &[
             "Accept: application/json".to_string(),
             "Content-Type: application/json".to_string(),
-            format!("X-API-Key: {}", api_key.trim()),
+            auth_header,
         ],
         body,
         stage,
@@ -95,22 +163,22 @@ pub async fn run_backend_json_request_with_timeout<T: Serialize>(
 
 /// 后台 GET 请求的便捷封装，使用默认 45s 超时。
 pub async fn get_backend_json(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     path: &str,
     stage: &str,
 ) -> Result<Value, BackendClientError> {
-    run_backend_json_request(api_key, "GET", path, None::<&serde_json::Value>, stage).await
+    run_backend_json_request(auth, "GET", path, None::<&serde_json::Value>, stage).await
 }
 
 /// 后台 GET 请求的便捷封装，可指定 `max_time`（秒）超时。
 pub async fn get_backend_json_with_timeout(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     path: &str,
     stage: &str,
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
     run_backend_json_request_with_timeout(
-        api_key,
+        auth,
         "GET",
         path,
         None::<&serde_json::Value>,
@@ -122,18 +190,55 @@ pub async fn get_backend_json_with_timeout(
 
 /// 后台 POST 请求的便捷封装，使用默认 45s 超时；`body` 会被 JSON 序列化后发送。
 pub async fn post_backend_json(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     path: &str,
     body: &impl Serialize,
     stage: &str,
 ) -> Result<Value, BackendClientError> {
-    run_backend_json_request(api_key, "POST", path, Some(body), stage).await
+    run_backend_json_request(auth, "POST", path, Some(body), stage).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn backend_auth_should_build_matching_header_per_credential_kind() {
+        assert_eq!(
+            "X-API-Key: sk-1",
+            BackendAuth::ApiKey(" sk-1 ").header().unwrap()
+        );
+        assert_eq!(
+            "Authorization: Bearer tok",
+            BackendAuth::Bearer(" tok ").header().unwrap()
+        );
+        // 既有调用点传 &str / &String 仍按 API Key 处理。
+        assert_eq!(BackendAuth::ApiKey("k"), BackendAuth::from("k"));
+        assert_eq!(
+            BackendAuth::ApiKey("k"),
+            BackendAuth::from(&"k".to_string())
+        );
+    }
+
+    #[test]
+    fn backend_auth_should_reject_blank_credentials_with_kind_specific_message() {
+        let key = BackendAuth::ApiKey("  ").require().unwrap_err();
+        assert_eq!(("auth", 1001), (key.stage.as_str(), key.code));
+        assert!(key.message.contains("API Key"));
+        let bearer = BackendAuth::Bearer("").require().unwrap_err();
+        assert!(bearer.message.contains("Ydisks 账户"));
+        assert!(BackendAuth::Bearer("").is_blank());
+        assert!(!BackendAuth::Bearer("t").is_blank());
+    }
+
+    #[tokio::test]
+    async fn blank_bearer_should_fail_before_any_network_call() {
+        let error = run_backend_json_request::<()>(BackendAuth::Bearer(""), "GET", "/x", None, "s")
+            .await
+            .unwrap_err();
+        assert_eq!("auth", error.stage);
+    }
 
     #[test]
     fn parse_api_success_should_return_data_on_zero_code() {

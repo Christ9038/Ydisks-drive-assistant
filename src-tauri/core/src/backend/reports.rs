@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::backend::client::run_backend_json_request;
+use crate::backend::client::{run_backend_json_request, BackendAuth};
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::percent_encode;
 
@@ -81,12 +81,21 @@ fn validate_date(value: &str, field: &str) -> Result<(), BackendClientError> {
     if ok {
         Ok(())
     } else {
-        Err(backend_error("reports", -3, format!("{field} 应为 YYYY-MM-DD：{value}")))
+        Err(backend_error(
+            "reports",
+            -3,
+            format!("{field} 应为 YYYY-MM-DD：{value}"),
+        ))
     }
 }
 
-async fn get_json(api_key: &str, path: &str, stage: &str) -> Result<Value, BackendClientError> {
-    run_backend_json_request::<()>(api_key, "GET", path, None, stage).await
+async fn get_json(
+    auth: impl Into<BackendAuth<'_>>,
+    path: &str,
+    stage: &str,
+) -> Result<Value, BackendClientError> {
+    let auth = auth.into();
+    run_backend_json_request::<()>(auth, "GET", path, None, stage).await
 }
 
 /// 仪表盘路径；`date` 为空表示今日。
@@ -148,38 +157,59 @@ pub fn links_path(
 }
 
 /// 仪表盘（字段多且随版本增减，原样返回 JSON 由调用方取用）。
-pub async fn fetch_report_dashboard(api_key: &str, date: Option<&str>) -> Result<Value, BackendClientError> {
-    get_json(api_key, &dashboard_path(date)?, "reports").await
+pub async fn fetch_report_dashboard(
+    auth: impl Into<BackendAuth<'_>>,
+    date: Option<&str>,
+) -> Result<Value, BackendClientError> {
+    let auth = auth.into();
+    get_json(auth, &dashboard_path(date)?, "reports").await
 }
 
 /// 指标趋势。
 pub async fn fetch_report_trend(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     from_date: &str,
     to_date: &str,
     dimension: TrendDimension,
     id: Option<&str>,
 ) -> Result<ReportTrend, BackendClientError> {
-    let data = get_json(api_key, &trend_path(from_date, to_date, dimension, id)?, "reports").await?;
-    serde_json::from_value(data).map_err(|e| backend_error("reports", -6, format!("解析趋势数据失败：{e}")))
+    let auth = auth.into();
+    let data = get_json(
+        auth,
+        &trend_path(from_date, to_date, dimension, id)?,
+        "reports",
+    )
+    .await?;
+    serde_json::from_value(data)
+        .map_err(|e| backend_error("reports", -6, format!("解析趋势数据失败：{e}")))
 }
 
 /// 单日按链接统计一页（原样返回 `{ items, page, has_more, next_page }`）。
 pub async fn fetch_report_links(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
     date: &str,
     account_id: Option<&str>,
     channel_id: Option<&str>,
     page: u32,
     page_size: u32,
 ) -> Result<Value, BackendClientError> {
-    get_json(api_key, &links_path(date, account_id, channel_id, page, page_size)?, "reports").await
+    let auth = auth.into();
+    get_json(
+        auth,
+        &links_path(date, account_id, channel_id, page, page_size)?,
+        "reports",
+    )
+    .await
 }
 
 /// 高级报表导出文件信息。未开通 `ADVANCED_REPORTING` 时后端返回权限错误，原样透传。
-pub async fn fetch_advanced_visit_logs(api_key: &str) -> Result<AdvancedVisitLogs, BackendClientError> {
-    let data = get_json(api_key, "/api/v1/reports/advanced/visit-logs", "reports").await?;
-    serde_json::from_value(data).map_err(|e| backend_error("reports", -6, format!("解析高级报表信息失败：{e}")))
+pub async fn fetch_advanced_visit_logs(
+    auth: impl Into<BackendAuth<'_>>,
+) -> Result<AdvancedVisitLogs, BackendClientError> {
+    let auth = auth.into();
+    let data = get_json(auth, "/api/v1/reports/advanced/visit-logs", "reports").await?;
+    serde_json::from_value(data)
+        .map_err(|e| backend_error("reports", -6, format!("解析高级报表信息失败：{e}")))
 }
 
 #[cfg(test)]
@@ -190,7 +220,10 @@ mod tests {
     #[test]
     fn dashboard_path_validates_date() {
         assert_eq!("/api/v1/reports/dashboard", dashboard_path(None).unwrap());
-        assert_eq!("/api/v1/reports/dashboard?date=2026-11-21", dashboard_path(Some("2026-11-21")).unwrap());
+        assert_eq!(
+            "/api/v1/reports/dashboard?date=2026-11-21",
+            dashboard_path(Some("2026-11-21")).unwrap()
+        );
         assert!(dashboard_path(Some("2026/11/21")).is_err());
         assert!(dashboard_path(Some("2026-11-21&x=1")).is_err());
     }
@@ -199,7 +232,13 @@ mod tests {
     fn trend_path_requires_id_for_non_global_and_encodes_it() {
         assert_eq!(
             "/api/v1/reports/trend?from_date=2026-11-01&to_date=2026-11-07&dimension=GLOBAL",
-            trend_path("2026-11-01", "2026-11-07", TrendDimension::Global, Some("ignored")).unwrap()
+            trend_path(
+                "2026-11-01",
+                "2026-11-07",
+                TrendDimension::Global,
+                Some("ignored")
+            )
+            .unwrap()
         );
         assert_eq!(
             "/api/v1/reports/trend?from_date=2026-11-01&to_date=2026-11-07&dimension=SHORT_DOMAIN&id=a%26b.com",
@@ -216,7 +255,9 @@ mod tests {
             "/api/v1/reports/links?from_date=2026-11-21&to_date=2026-11-21&page=1&page_size=200&account_id=u-1",
             links_path("2026-11-21", Some("u-1"), None, 0, 999).unwrap()
         );
-        assert!(links_path("2026-11-21", None, Some("c 1"), 2, 20).unwrap().ends_with("&channel_id=c%201"));
+        assert!(links_path("2026-11-21", None, Some("c 1"), 2, 20)
+            .unwrap()
+            .ends_with("&channel_id=c%201"));
     }
 
     #[test]
@@ -237,9 +278,15 @@ mod tests {
 
     #[test]
     fn advanced_logs_allows_not_generated_yet() {
-        let none: AdvancedVisitLogs = serde_json::from_value(serde_json::json!({ "export_date": null, "download_url": null })).unwrap();
+        let none: AdvancedVisitLogs = serde_json::from_value(
+            serde_json::json!({ "export_date": null, "download_url": null }),
+        )
+        .unwrap();
         assert_eq!(AdvancedVisitLogs::default(), none);
-        let some: AdvancedVisitLogs = serde_json::from_value(serde_json::json!({ "export_date": "2026-11-20", "download_url": "https://x/y.csv" })).unwrap();
+        let some: AdvancedVisitLogs = serde_json::from_value(
+            serde_json::json!({ "export_date": "2026-11-20", "download_url": "https://x/y.csv" }),
+        )
+        .unwrap();
         assert_eq!(Some("2026-11-20".to_string()), some.export_date);
     }
 }

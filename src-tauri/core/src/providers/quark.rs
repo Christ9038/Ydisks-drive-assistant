@@ -114,6 +114,7 @@ fn quark_has_api_session_cookie(cookie: &str) -> bool {
 }
 
 /// 从夸克官方登录窗口采集 Cookie，组装登录态结果。
+#[cfg(feature = "tauri")]
 pub(crate) fn capture_quark_login_from_window(
     window: &tauri::WebviewWindow,
 ) -> Result<QuarkLoginResult, BackendClientError> {

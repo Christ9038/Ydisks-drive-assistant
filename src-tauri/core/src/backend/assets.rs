@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use crate::backend::client::{get_backend_json, get_backend_json_with_timeout};
+use crate::backend::client::{get_backend_json, get_backend_json_with_timeout, BackendAuth};
 use crate::error::BackendClientError;
 use crate::http::client::{as_string, as_u32};
 use crate::types::{
@@ -79,12 +79,13 @@ fn parse_domains(data: &Value) -> Vec<BackendDomainOption> {
 
 /// 一次性拉取后台资产快照：配额、推广账号、渠道、可用域名，合并为 [`BackendAssetsSnapshot`] 返回。
 pub async fn fetch_backend_assets(
-    api_key: &str,
+    auth: impl Into<BackendAuth<'_>>,
 ) -> Result<BackendAssetsSnapshot, BackendClientError> {
-    let quota = parse_quota(&get_backend_json(api_key, "/api/v1/assets/quotas", "quota").await?);
+    let auth = auth.into();
+    let quota = parse_quota(&get_backend_json(auth, "/api/v1/assets/quotas", "quota").await?);
     let accounts = parse_accounts(
         &get_backend_json(
-            api_key,
+            auth,
             "/api/v1/assets/accounts?page=1&page_size=100",
             "accounts",
         )
@@ -92,14 +93,14 @@ pub async fn fetch_backend_assets(
     );
     let channels = parse_channels(
         &get_backend_json(
-            api_key,
+            auth,
             "/api/v1/assets/channels?page=1&page_size=200",
             "channels",
         )
         .await?,
     );
     let domains = parse_domains(
-        &get_backend_json(api_key, "/api/v1/assets/domains/available", "domains").await?,
+        &get_backend_json(auth, "/api/v1/assets/domains/available", "domains").await?,
     );
 
     Ok(BackendAssetsSnapshot {
@@ -111,9 +112,12 @@ pub async fn fetch_backend_assets(
 }
 
 /// 单独拉取短链配额摘要（8s 超时），用于额度刷新等轻量轮询。
-pub async fn fetch_backend_quota(api_key: &str) -> Result<BackendQuotaSummary, BackendClientError> {
+pub async fn fetch_backend_quota(
+    auth: impl Into<BackendAuth<'_>>,
+) -> Result<BackendQuotaSummary, BackendClientError> {
+    let auth = auth.into();
     Ok(parse_quota(
-        &get_backend_json_with_timeout(api_key, "/api/v1/assets/quotas", "quota", 8).await?,
+        &get_backend_json_with_timeout(auth, "/api/v1/assets/quotas", "quota", 8).await?,
     ))
 }
 

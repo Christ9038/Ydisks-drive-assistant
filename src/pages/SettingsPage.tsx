@@ -55,7 +55,8 @@ export function SettingsPage({
   quota: QuotaState;
   themeMode: ThemeMode;
   transferIntervals: TransferIntervalSettings;
-  onClearApiKey: () => void;
+  /** 为空时不显示「清除密钥」（宿主自带凭证）。 */
+  onClearApiKey?: () => void;
   onDetectApiKey: () => void;
   onProviderAdd: (provider: ProviderKey, displayName: string, network?: AccountNetworkChoice) => void;
   onProviderCheck: (accountId: string) => void;
@@ -124,10 +125,12 @@ export function SettingsPage({
               <ShieldCheck size={18} />
               检测连接
             </button>
-            <button className="ghost-button" type="button" onClick={onClearApiKey}>
-              <Trash2 size={18} />
-              清除密钥
-            </button>
+            {onClearApiKey ? (
+              <button className="ghost-button" type="button" onClick={onClearApiKey}>
+                <Trash2 size={18} />
+                清除密钥
+              </button>
+            ) : null}
           </div>
         </section>
 

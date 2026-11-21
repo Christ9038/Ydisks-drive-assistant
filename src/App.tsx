@@ -8,7 +8,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { listen } from '@tauri-apps/api/event';
+import { listen } from './lib/transport';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { CorePageKey, PageKey, ProviderAccount, ProviderKey, ProviderStatus } from './types';
@@ -142,6 +142,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     syncQuotaFromBackend,
   } = useApiConnection(setToast);
 
+  const externalCredentials = extensions.credentials === 'external';
   const apiKeySaved = apiConnectionStatus === 'connected' && hasApiKey;
   const apiStatusLabel = hasApiKey ? apiConnectionLabels[apiConnectionStatus] : '未连接';
   const apiStatusTone = hasApiKey ? apiConnectionTones[apiConnectionStatus] : 'danger';
@@ -285,6 +286,16 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     setProviderAccounts((current) => current.map((account) => account.id === accountId ? updater(account) : account));
   }, []);
 
+  // 引擎在后台把失效账号标记为需要人工处理后，重新读取账号状态（保留本地其它账号）。
+  const reloadProviderAccounts = useCallback(() => {
+    void listProviderAccountsFromDb()
+      .then((dbAccounts) => {
+        const byId = new Map(dbAccounts.map((account) => [account.id, account]));
+        setProviderAccounts((current) => current.map((account) => byId.get(account.id) ?? account));
+      })
+      .catch((error) => console.warn('刷新网盘账号失败', error));
+  }, []);
+
   const updateTransferInterval = (provider: ProviderKey, seconds: number) => {
     const previous = transferIntervals;
     const next = normalizeTransferIntervals({ ...transferIntervals, [provider]: seconds });
@@ -323,14 +334,12 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     retryQueueItem,
     cancelBatch,
   } = useBatchEngine({
-    providerAccounts,
-    hasBackendApiKey: hasApiKey,
-    updateProviderAccount,
     setToast,
     requestConfirm,
     onBatchCreated: () => selectPage('status'),
     deductQuotaLocally,
     syncQuotaFromBackend,
+    reloadProviderAccounts,
     availableShortLinks: Math.max(quotaState.maxLinks - quotaState.usedLinks, 0),
   });
 
@@ -662,7 +671,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
             quota={quotaState}
             themeMode={themeMode}
             transferIntervals={transferIntervals}
-            onClearApiKey={clearApiKey}
+            onClearApiKey={externalCredentials ? undefined : clearApiKey}
             onDetectApiKey={handleDetectApiKey}
             proxies={proxyPool.proxies}
             accountNetworks={proxyPool.accountNetworks}
@@ -762,13 +771,15 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
           <div className="topbar-actions">
             <div className="topbar-key">
               <KeyRound size={16} />
-              <input
-                aria-label="API Key"
-                onChange={(event) => setApiKeyDraft(event.target.value)}
-                placeholder={hasApiKey ? '••••••••••••' : 'API Key'}
-                type="password"
-                value={apiKey}
-              />
+              {externalCredentials ? null : (
+                <input
+                  aria-label="API Key"
+                  onChange={(event) => setApiKeyDraft(event.target.value)}
+                  placeholder={hasApiKey ? '••••••••••••' : 'API Key'}
+                  type="password"
+                  value={apiKey}
+                />
+              )}
               <span className={`topbar-key-status ${hasApiKey ? 'is-connected' : 'is-disconnected'}`}>
                 <span className="topbar-key-status-dot" aria-hidden="true" />
                 {apiConnectionStatus === 'checking' ? '检测中' : hasApiKey ? '已连接' : '未连接'}
@@ -777,6 +788,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
                 {apiConnectionStatus === 'checking' ? '检测中' : '检测'}
               </button>
             </div>
+            {externalCredentials ? null : (
             <button
               type="button"
               className="icon-button"
@@ -787,6 +799,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
             >
               <Trash2 size={19} strokeWidth={2.1} />
             </button>
+            )}
             <button className="ghost-button compact topbar-console-button" type="button" onClick={openConsole}>
               打开统计后台
             </button>

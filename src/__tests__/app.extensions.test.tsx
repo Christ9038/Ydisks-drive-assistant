@@ -30,11 +30,15 @@ const bridge = vi.hoisted(() => ({
   upsertProviderAccountToDb: vi.fn(() => Promise.resolve()),
   deleteProviderAccountFromDb: vi.fn(() => Promise.resolve()),
   importLegacyAccountsToDb: vi.fn(() => Promise.resolve(0)),
-  saveBatchToDb: vi.fn(() => Promise.resolve()),
-  loadBatchesFromDb: vi.fn(() => Promise.resolve([])),
-  deleteBatchFromDb: vi.fn(() => Promise.resolve()),
-  saveHistoryToDb: vi.fn(() => Promise.resolve()),
-  loadHistoryFromDb: vi.fn(() => Promise.resolve([] as HistoryRecord[])),
+  engineSnapshot: vi.fn(() => Promise.resolve({ batches: [], histories: [] as unknown[] })),
+  engineCreateBatch: vi.fn(() => Promise.resolve({})),
+  enginePauseBatch: vi.fn(() => Promise.resolve()),
+  engineContinueBatch: vi.fn(() => Promise.resolve()),
+  engineRetryBatch: vi.fn(() => Promise.resolve()),
+  engineRetryItem: vi.fn(() => Promise.resolve()),
+  engineCancelBatch: vi.fn(() => Promise.resolve(true)),
+  engineSetAvailableShortLinks: vi.fn(() => Promise.resolve()),
+  listenEngineEvents: vi.fn(() => Promise.resolve(() => {})),
   parseImport: vi.fn(() => Promise.resolve({ accepted: [] as ParsedResource[], filtered: 0 })),
   createBackendLinks: vi.fn(() => Promise.resolve({ originalLinkId: 'L1', shortLinks: [] })),
   loadBackendAssets: vi.fn(() => Promise.resolve({
@@ -82,6 +86,16 @@ const extensions: AppExtensions = {
 };
 
 describe('App 扩展点', () => {
+  it("credentials: 'external' 隐藏 API Key 输入与清除入口，默认仍显示", () => {
+    const { unmount } = render(<App />);
+    expect(screen.getByLabelText('API Key')).toBeTruthy();
+    expect(screen.getByLabelText('清除 API Key')).toBeTruthy();
+    unmount();
+    render(<App extensions={{ credentials: 'external' }} />);
+    expect(screen.queryByLabelText('API Key')).toBeNull();
+    expect(screen.queryByLabelText('清除 API Key')).toBeNull();
+  });
+
   it('未传 extensions 时与 Lite 默认一致（无扩展导航，默认品牌）', () => {
     render(<App />);
     expect(screen.getByText('Ydisks批量转存助手', { selector: '.brand-title' })).toBeTruthy();
