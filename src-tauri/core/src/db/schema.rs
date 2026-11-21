@@ -64,5 +64,18 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 "#;
 
+/// 账号级网络方式迁移（user_version 2 → 3）：代理池 + 账号的出口选择。
+/// `proxies.url` 含代理账号密码，按秘密处理，只在 Rust 侧流转。
+pub const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS proxies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+ALTER TABLE provider_accounts ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'direct';
+ALTER TABLE provider_accounts ADD COLUMN proxy_id TEXT;
+"#;
+
 /// 当前目标 schema 版本。
-pub const CURRENT_VERSION: u32 = 2;
+pub const CURRENT_VERSION: u32 = 3;

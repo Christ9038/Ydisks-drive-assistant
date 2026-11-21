@@ -6,6 +6,7 @@
 pub mod account_repo;
 pub mod batch_repo;
 pub mod models;
+pub mod proxy_repo;
 pub mod schema;
 pub mod settings_repo;
 
@@ -48,6 +49,13 @@ pub fn migrate(conn: &Connection) -> Result<(), BackendClientError> {
         conn.execute_batch("PRAGMA user_version = 2")
             .map_err(|e| backend_error("db", -7, format!("写入数据库版本失败：{e}")))?;
         tracing::info!("数据库已迁移到版本 2");
+    }
+    if current < 3 {
+        conn.execute_batch(schema::SCHEMA_V3)
+            .map_err(|e| backend_error("db", -7, format!("迁移网络方式失败：{e}")))?;
+        conn.execute_batch("PRAGMA user_version = 3")
+            .map_err(|e| backend_error("db", -7, format!("写入数据库版本失败：{e}")))?;
+        tracing::info!("数据库已迁移到版本 3");
     }
     Ok(())
 }
@@ -102,6 +110,18 @@ pub async fn load_account_credential(
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| backend_error("auth", 1002, "账号缺少登录态，请重新登录"))?;
     Ok((provider, credential))
+}
+
+/// 读取账号的网络方式（直连 / 代理）。代理地址只在 Rust 侧流转。
+/// 下游命令用 `http::network::with_network(load_account_network(..).await?, async { .. })` 包住网盘请求。
+pub async fn load_account_network(
+    app: &AppHandle,
+    account_id: String,
+) -> Result<crate::http::network::NetworkConfig, BackendClientError> {
+    with_connection(app, "db", move |conn| {
+        proxy_repo::load_account_network(conn, &account_id)
+    })
+    .await
 }
 
 /// 将登录结果中的敏感凭证直接写入 SQLite，不经过前端状态。
@@ -161,7 +181,7 @@ mod migration_tests {
     use super::*;
 
     #[test]
-    fn v1_database_migrates_to_v2_without_losing_accounts() {
+    fn v1_database_migrates_to_latest_without_losing_accounts() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(schema::SCHEMA_V1).unwrap();
         conn.execute_batch("PRAGMA user_version = 1").unwrap();
@@ -174,7 +194,7 @@ mod migration_tests {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert_eq!(
             account_repo::find_account(&conn, "q1")
                 .unwrap()

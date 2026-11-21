@@ -21,6 +21,7 @@ use crate::db::{
     settings_repo::{self, BusinessSettings, TransferIntervals},
 };
 use crate::error::{backend_error, BackendClientError};
+use crate::http::network::with_network;
 use crate::import::parser::{calculate_quota_plan, parse_import_csv, parse_import_text};
 use crate::providers::xunlei::{
     check_xunlei_login_status, start_xunlei_login, xunlei_password_login,
@@ -188,7 +189,8 @@ pub async fn open_provider_login_window_command(
     provider: Provider,
     account_id: String,
 ) -> Result<(), BackendClientError> {
-    open_provider_login_window(app, provider, account_id).await
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    with_network(network, open_provider_login_window(app, provider, account_id)).await
 }
 
 /// 打开迅雷二次验证页，委托 `auth::open_xunlei_review_window`。
@@ -215,9 +217,11 @@ pub async fn close_xunlei_review_window_command(
 /// 启动迅雷设备码扫码登录，委托 `providers::xunlei::start_xunlei_login`。
 #[tauri::command]
 pub async fn start_xunlei_login_command(
+    app: AppHandle,
     account_id: String,
 ) -> Result<XunleiLoginQrResult, BackendClientError> {
-    start_xunlei_login(&account_id).await
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    with_network(network, start_xunlei_login(&account_id)).await
 }
 
 /// 轮询迅雷登录状态，委托 `providers::xunlei::check_xunlei_login_status`。
@@ -226,7 +230,8 @@ pub async fn check_xunlei_login_command(
     app: AppHandle,
     account_id: String,
 ) -> Result<XunleiLoginCheckSummary, BackendClientError> {
-    let result = check_xunlei_login_status(&account_id).await?;
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    let result = with_network(network, check_xunlei_login_status(&account_id)).await?;
     if let Some(login) = result.result {
         let summary = ProviderLoginSummary::from(&login);
         crate::db::save_login_result(&app, account_id, login.cookie, login.login_name).await?;
@@ -251,7 +256,12 @@ pub async fn login_xunlei_password_command(
     password: String,
     credit_key: String,
 ) -> Result<ProviderLoginSummary, BackendClientError> {
-    let result = xunlei_password_login(&account_id, &username, &password, &credit_key).await?;
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    let result = with_network(
+        network,
+        xunlei_password_login(&account_id, &username, &password, &credit_key),
+    )
+    .await?;
     let summary = ProviderLoginSummary::from(&result);
     crate::db::save_login_result(&app, account_id, result.cookie, result.login_name).await?;
     Ok(summary)
@@ -264,7 +274,12 @@ pub async fn capture_provider_login_command(
     provider: Provider,
     account_id: String,
 ) -> Result<ProviderLoginSummary, BackendClientError> {
-    let result = capture_provider_login(app.clone(), provider, account_id.clone()).await?;
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    let result = with_network(
+        network,
+        capture_provider_login(app.clone(), provider, account_id.clone()),
+    )
+    .await?;
     let summary = ProviderLoginSummary::from(&result);
     crate::db::save_login_result(&app, account_id, result.cookie, result.login_name).await?;
     Ok(summary)
@@ -277,7 +292,8 @@ pub async fn check_provider_login_command(
     account_id: String,
 ) -> Result<ProviderLoginSummary, BackendClientError> {
     let (provider, credential) = load_account_credential(&app, account_id.clone()).await?;
-    let result = provider_account_info(provider, &credential).await?;
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    let result = with_network(network, provider_account_info(provider, &credential)).await?;
     let summary = ProviderLoginSummary::from(&result);
     crate::db::save_login_result(&app, account_id, result.cookie, result.login_name).await?;
     Ok(summary)
@@ -297,7 +313,8 @@ pub async fn save_provider_credential_command(
     })
     .await?;
     let provider = provider_from_db(&account.provider)?;
-    let result = provider_account_info(provider, credential.trim()).await?;
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    let result = with_network(network, provider_account_info(provider, credential.trim())).await?;
     let summary = ProviderLoginSummary::from(&result);
     crate::db::save_login_result(&app, account_id, result.cookie, result.login_name).await?;
     Ok(summary)
@@ -312,8 +329,9 @@ pub async fn list_provider_folders_command(
     account_id: String,
     folder_ref: String,
 ) -> Result<Vec<ProviderFolderItem>, BackendClientError> {
-    let (provider, credential) = load_account_credential(&app, account_id).await?;
-    list_provider_folders(provider, &credential, &folder_ref).await
+    let (provider, credential) = load_account_credential(&app, account_id.clone()).await?;
+    let network = crate::db::load_account_network(&app, account_id).await?;
+    with_network(network, list_provider_folders(provider, &credential, &folder_ref)).await
 }
 
 /// 通用网盘分享转存，委托 `providers::transfer_provider_share`。
@@ -326,7 +344,8 @@ pub async fn transfer_share_command(
     target_folder_ref: String,
     title: String,
 ) -> Result<ProviderTransferResult, BackendClientError> {
-    let (provider, credential) = load_account_credential(&app, account_id).await?;
+    let (provider, credential) = load_account_credential(&app, account_id.clone()).await?;
+    let network = crate::db::load_account_network(&app, account_id).await?;
     let provider_key = match provider {
         Provider::Quark => "quark",
         Provider::Baidu => "baidu",
@@ -337,15 +356,12 @@ pub async fn transfer_share_command(
         .get()?
         .transfer_intervals
         .for_provider(provider_key);
-    limiter.wait(provider_key, interval).await;
+    limiter.wait(&network.limiter_key(provider_key), interval).await;
     let started = std::time::Instant::now();
     let provider_name = format!("{:?}", provider);
-    let result = transfer_provider_share(
-        provider,
-        &credential,
-        &source_url,
-        &target_folder_ref,
-        &title,
+    let result = with_network(
+        network,
+        transfer_provider_share(provider, &credential, &source_url, &target_folder_ref, &title),
     )
     .await;
     match &result {
@@ -357,6 +373,58 @@ pub async fn transfer_share_command(
         }
     }
     result
+}
+
+// === 代理池与账号网络方式 ===
+
+/// 列出代理池（地址已脱敏，密码不返回前端）。
+#[tauri::command]
+pub async fn list_proxies_command(
+    app: AppHandle,
+) -> Result<Vec<crate::db::proxy_repo::ProxyView>, BackendClientError> {
+    with_db(&app, "db", |conn| crate::db::proxy_repo::list_proxies(conn)).await
+}
+
+/// 新增或更新代理；更新时地址留空表示保持原地址。
+#[tauri::command]
+pub async fn upsert_proxy_command(
+    app: AppHandle,
+    id: String,
+    name: String,
+    url: String,
+) -> Result<crate::db::proxy_repo::ProxyView, BackendClientError> {
+    with_db(&app, "db", move |conn| {
+        crate::db::proxy_repo::upsert_proxy(conn, &id, &name, &url)
+    })
+    .await
+}
+
+/// 删除代理；引用它的账号自动恢复直连。
+#[tauri::command]
+pub async fn delete_proxy_command(app: AppHandle, id: String) -> Result<(), BackendClientError> {
+    with_db(&app, "db", move |conn| crate::db::proxy_repo::delete_proxy(conn, &id)).await
+}
+
+/// 设置账号网络方式：`direct` 或 `proxy`（需 `proxy_id`）。
+#[tauri::command]
+pub async fn set_account_network_command(
+    app: AppHandle,
+    account_id: String,
+    network_mode: String,
+    proxy_id: Option<String>,
+) -> Result<(), BackendClientError> {
+    with_db(&app, "db", move |conn| {
+        crate::db::proxy_repo::set_account_network(conn, &account_id, &network_mode, proxy_id.as_deref())
+    })
+    .await
+}
+
+/// 列出所有账号的网络方式。
+#[tauri::command]
+pub async fn list_account_networks_command(
+    app: AppHandle,
+) -> Result<Vec<crate::db::proxy_repo::AccountNetworkView>, BackendClientError> {
+    with_db(&app, "db", |conn| crate::db::proxy_repo::list_account_networks(conn)).await
 }
 
 // === 账号持久化（DB） ===

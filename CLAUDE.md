@@ -82,17 +82,18 @@ Ydisks批量转存助手 — a Tauri v2 desktop app for batch-transferring cloud
 Modular Rust backend. `lib.rs` exposes the assembly API (`builder()`, `setup(app)`, `invoke_handler![..extra]` macro — the single source of the core command list); all `#[tauri::command]` functions live in `commands.rs` as thin wrappers over business modules.
 
 Module layout:
-- `commands.rs` — 32 `#[tauri::command]` wrappers + `with_db` helper.
+- `commands.rs` — 37 `#[tauri::command]` wrappers + `with_db` helper.
 - `types.rs` — domain enums/structs (fully documented).
 - `error.rs` — `BackendClientError` + `backend_error` / `backend_error_with_details`.
 - `config.rs` — URLs, 迅雷 SDK constants, injected JS init scripts.
 - `logging.rs` — `tauri-plugin-log` plugin (level fixed at startup: `Info`).
-- `http/client.rs` — reqwest singleton + JSON/URL/cookie helpers + HTTP request variants.
+- `http/client.rs` — reqwest singleton + JSON/URL/cookie helpers + HTTP request variants (all requests go through `network::active_client()`).
+- `http/network.rs` — account-level egress: `NetworkConfig` (Direct/Proxy), `with_network(cfg, fut)` task-local scope, `active_client()`, `parse_proxy_url` / `mask_proxy_url`. Outside a scope everything is direct (backward compatible). task-local does NOT cross `tokio::spawn`; re-scope at spawn sites.
 - `import/parser.rs` — share-URL parsing, access-code extraction, dedupe, quota plan.
 - `auth/` — login window orchestration + cookie/token capture (`mod.rs`, `windows.rs`).
 - `backend/` — Ydisks console API client (`client.rs`, `assets.rs`, `links.rs`).
 - `providers/` — 夸克/百度/迅雷 transfer & folder listing (`mod.rs`, `folders.rs`, `baidu.rs`, `quark.rs`, `xunlei/` dir module with `mod.rs` + `util.rs` pure hashing/signing helpers).
-- `db/` — SQLite persistence (`mod.rs` `DbState`/`init_db`/`migrate`, `schema.rs`, `models.rs`, `account_repo.rs`, `batch_repo.rs`).
+- `db/` — SQLite persistence (`mod.rs` `DbState`/`init_db`/`migrate`, `schema.rs` (user_version 3), `models.rs`, `account_repo.rs`, `batch_repo.rs`, `proxy_repo.rs` proxy pool + per-account `network_mode`/`proxy_id`).
 
 **Command domains:**
 - Import & quota: `parse_import_text_command`, `parse_import_csv_command`, `build_original_link_payload_command`, `build_short_link_payloads_command`, `preview_quota`.
@@ -100,6 +101,7 @@ Module layout:
 - Login: `open_quark_login_window_command`, `capture_quark_login_cookie_command`, `check_quark_cookie_command`, `open_provider_login_window_command`, `open_xunlei_review_window_command`, `start_xunlei_login_command`, `check_xunlei_login_command`, `login_xunlei_password_command`, `capture_provider_login_command`, `check_provider_login_command`.
 - Transfer & folders: `list_provider_folders_command`, `transfer_quark_share_command`, `transfer_share_command`.
 - Persistence (SQLite): `list_provider_accounts_command`, `upsert_provider_account_command`, `delete_provider_account_command`, `import_legacy_accounts_command`, `save_batch_command`, `load_batches_command`, `delete_batch_command`, `save_history_command`, `load_history_command`.
+- Network: `list_proxies_command`, `upsert_proxy_command`, `delete_proxy_command`, `set_account_network_command`, `list_account_networks_command`. Every account-bound command wraps its work in `with_network(db::load_account_network(..), ..)`; a missing proxy record is an error (never a silent direct fallback). Proxy URLs (with passwords) never reach the frontend — only masked. Limiter key: direct keeps the plain platform key, a proxy appends `@<proxyId>`.
 - Utilities: `save_text_file_command` (native save dialog), `open_log_dir_command` (open log dir in file manager).
 
 **Constants:**
@@ -117,7 +119,7 @@ Module layout:
 
 This repo is the open-source **Lite** edition. A separate private **Pro** repo consumes it as a git submodule and extends it — the dependency is one-way (Pro → Lite); **never put Pro code, stubs or feature flags in this repo.** The extension surface below is a **public API**: keep it backward compatible, or bump it deliberately and tell downstream.
 
-- **Rust:** a downstream binary calls `ydisks_core::builder()` → `.setup(|app| { ydisks_core::setup(app)?; …own init… })` → `.invoke_handler(ydisks_core::invoke_handler![own::cmd, …])` → `.run(generate_context!())`. `setup`/`invoke_handler` can only be set once in Tauri, hence the macro. A downstream app crate must also list `tauri-plugin-dialog` / `tauri-plugin-log` as **direct** dependencies (tauri-build only discovers plugin permissions from direct deps). Downstream data belongs in its own SQLite file, not `ydisks.db` (don't share `user_version`).
+- **Rust:** a downstream binary calls `ydisks_core::builder()` → `.setup(|app| { ydisks_core::setup(app)?; …own init… })` → `.invoke_handler(ydisks_core::invoke_handler![own::cmd, …])` → `.run(generate_context!())`. `setup`/`invoke_handler` can only be set once in Tauri, hence the macro. A downstream app crate must wrap its own account-bound commands in `ydisks_core::http::network::with_network(ydisks_core::db::load_account_network(&app, id).await?, ..)` so Pro traffic uses the account's egress, and use `NetworkConfig::limiter_key(base)` for limiter keys. A downstream app crate must also list `tauri-plugin-dialog` / `tauri-plugin-log` as **direct** dependencies (tauri-build only discovers plugin permissions from direct deps). Downstream data belongs in its own SQLite file, not `ydisks.db` (don't share `user_version`).
 - **Frontend:** `<App extensions={…} />` accepts `AppExtensions` (`pages`, `settingsSections`, `globals`, `brand`); `globals` render on every page inside the context (for persistent listeners / app-wide notices). Extension code calls `useAppContext()` for accounts / batches / `createBatch` / `setToast` / `requestConfirm` / `navigate` / `activePage`, plus `backend` (Ydisks accounts, domains, short-link channels, quota, `deductQuotaLocally` / `syncQuotaFromBackend`, the latter two `useCallback`-stable). `PageKey` is `CorePageKey | string`. The context deliberately never exposes the API Key. Stable import surface for downstream: `App`, `extensions.ts`, `AppContext.tsx`, `components/{ui,modals,tables}`, `lib/{bridge,format,guards,types}`.
 - **Public drive primitives (Rust):** `db::load_account_credential(app, account_id)` → `(Provider, credential)`; `providers::share::{inspect_share, create_share}` (read a share's root entries / share your own files, permanent link with random passcode); `providers::files::list_entries` (files + folders of one of your own folders; Quark ≤500, Baidu ≤100 per call, Xunlei paginated); `TransferRateLimiter::wait_interval(key, interval)` for arbitrary keys like `quark:rename`. Lower-level per-provider helpers (`quark_get/post/get_stoken/share_items/create_share`, `baidu_read_share/create_share/get_bdstoken/list_files`, `xunlei_browse_share/create_share/json_get`, opaque `XunleiCredential`) are public too. Only endpoints already exercised by the transfer flow are exposed; rename / delete / mkdir are intentionally **not** in Lite until verified with live accounts.
 - Front-end JS ships inside the binary and is extractable — downstream keeps its core algorithms in Rust.

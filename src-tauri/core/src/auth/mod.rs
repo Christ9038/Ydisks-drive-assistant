@@ -236,7 +236,7 @@ pub(crate) async fn open_provider_login_window(
     let label_for_navigation = label.clone();
     let app_for_new_window = app.clone();
     let label_for_new_window = label.clone();
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
         .user_agent(LOGIN_DESKTOP_USER_AGENT)
         // 登录按钮常通过 window.open / target=_blank 打开登录弹层：在当前窗口内跳转，避免被默认拦截而“点了没反应”。
         .on_new_window(move |new_url, _features| {
@@ -261,15 +261,23 @@ pub(crate) async fn open_provider_login_window(
                 url,
             );
             true
-        })
-        .build()
-        .map_err(|error| {
-            backend_error(
-                "provider_login",
-                -7,
-                format!("创建{}登录窗口失败：{error}", provider_name(provider)),
-            )
+        });
+    // 账号选择了代理时，登录窗口也走同一出口，保证扫码登录与后续请求的 IP 一致。
+    if let crate::http::network::NetworkConfig::Proxy { url, .. } =
+        crate::http::network::current_network()
+    {
+        let proxy = tauri::Url::parse(&url).map_err(|error| {
+            backend_error("provider_login", -3, format!("代理地址无效：{error}"))
         })?;
+        builder = builder.proxy_url(proxy);
+    }
+    builder.build().map_err(|error| {
+        backend_error(
+            "provider_login",
+            -7,
+            format!("创建{}登录窗口失败：{error}", provider_name(provider)),
+        )
+    })?;
 
     Ok(())
 }

@@ -8,6 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{backend_error, BackendClientError};
+use crate::http::network::active_client;
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 static LOGIN_CAPTURE_IN_PROGRESS: OnceLock<Mutex<std::collections::HashSet<String>>> =
@@ -276,7 +277,7 @@ pub async fn run_http_request(
     max_time: u32,
     response_label: &str,
 ) -> Result<Value, BackendClientError> {
-    let mut request = http_client()
+    let mut request = active_client()?
         .request(parse_http_method(method, stage)?, url)
         .headers(parse_http_headers(headers, stage)?)
         .timeout(Duration::from_secs(max_time as u64));
@@ -332,7 +333,7 @@ pub async fn run_http_json_request_strict<T: Serialize>(
     stage: &str,
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
-    let mut request = http_client()
+    let mut request = active_client()?
         .request(parse_http_method(method, stage)?, url)
         .headers(parse_http_headers(headers, stage)?)
         .timeout(Duration::from_secs(max_time as u64));
@@ -378,7 +379,7 @@ pub async fn run_http_json_get_strict(
     stage: &str,
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
-    let response = http_client()
+    let response = active_client()?
         .get(url)
         .headers(parse_http_headers(headers, stage)?)
         .timeout(Duration::from_secs(max_time as u64))
