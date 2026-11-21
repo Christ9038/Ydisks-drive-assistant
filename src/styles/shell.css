@@ -1,0 +1,485 @@
+/* 外壳：图标栏、可选上下文面板、页头、状态栏、移动端抽屉。
+ * 结构：.app-shell > (.sidebar 图标栏) (.context-panel 可选) (.workspace > .topbar + .content-grid + .statusbar) */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
+
+.app-shell.has-panel {
+  grid-template-columns: var(--rail-width) var(--panel-width) minmax(0, 1fr);
+}
+
+.sidebar-scrim,
+.mobile-menu-button,
+.mobile-close-button {
+  display: none;
+}
+
+/* —— 图标栏 —— */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-4) var(--space-2) var(--space-3);
+  background: var(--color-sidebar);
+  border-right: 1px solid var(--color-border);
+}
+
+.brand-block {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: 0 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border-soft);
+}
+
+.brand-block > div:nth-child(2) {
+  display: none; /* 图标栏只显示 logo；标题 / 副标题保留在 DOM（无障碍与测试），视觉上由页头承担品牌信息 */
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.brand-title {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.brand-subtitle {
+  color: var(--color-primary-text);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+}
+
+.nav-list {
+  display: grid;
+  align-content: start;
+  gap: var(--space-1);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.nav-item,
+.settings-nav-button {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 58px;
+  padding: var(--space-2) 2px;
+  color: var(--color-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.nav-item svg,
+.settings-nav-button svg {
+  width: 21px;
+  height: 21px;
+}
+
+.nav-item:hover,
+.settings-nav-button:hover {
+  color: var(--color-text);
+  background: var(--color-hover);
+}
+
+.nav-item.is-active,
+.settings-nav-button.is-active {
+  color: var(--color-primary-text);
+  background: var(--color-primary-soft);
+}
+
+.nav-item.is-active::before,
+.settings-nav-button.is-active::before {
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: -8px;
+  width: 3px;
+  background: var(--color-primary);
+  border-radius: 0 3px 3px 0;
+  content: "";
+}
+
+.sidebar-footer {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-soft);
+}
+
+/* —— 上下文面板（页面声明 panel 时出现） —— */
+.context-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-4);
+  background: var(--color-surface-soft);
+  border-right: 1px solid var(--color-border);
+  overflow-y: auto;
+}
+
+.context-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 36px;
+}
+
+.context-panel-head h2 {
+  font-size: var(--text-lg);
+}
+
+.context-panel-footer {
+  margin-top: auto;
+  padding-top: var(--space-3);
+}
+
+/* —— 工作区 —— */
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-page);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 72px;
+  padding: var(--space-3) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.topbar-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.topbar h1 {
+  font-size: var(--text-xl);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.topbar-subtitle {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-actions,
+.action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.topbar-actions {
+  flex-shrink: 0;
+}
+
+/* 后台连接小组件（API Key 输入 + 状态） */
+.topbar-key {
+  display: grid;
+  grid-template-columns: 18px minmax(120px, 200px) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 38px;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  color: var(--color-primary-text);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.topbar-key:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: var(--shadow-focus);
+}
+
+.topbar-key input {
+  width: 100%;
+  min-width: 0;
+  color: var(--color-text);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.topbar-key button {
+  min-height: 28px;
+  padding: 0 var(--space-3);
+  color: var(--color-on-primary);
+  background: var(--color-primary);
+  border: 0;
+  border-radius: var(--radius);
+  font-weight: 700;
+}
+
+.topbar-key button:hover {
+  background: var(--color-primary-strong);
+}
+
+.topbar-key button:disabled {
+  cursor: wait;
+}
+
+.topbar-key-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.topbar-key-status.is-connected {
+  color: var(--color-success-text);
+}
+
+.topbar-key-status.is-disconnected {
+  color: var(--color-text-muted);
+}
+
+.topbar-key-status-dot {
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+
+.content-grid {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-6);
+  overflow-y: auto;
+}
+
+.page-panel {
+  min-width: 0;
+}
+
+/* —— 状态栏 —— */
+.statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: 36px;
+  padding: 0 var(--space-6);
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--text-xs);
+}
+
+.statusbar-version {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px 10px;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-pill);
+}
+
+/* —— 提示条 —— */
+.toast {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  z-index: 80;
+  max-width: min(440px, calc(100vw - 36px));
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--text-md);
+  font-weight: 600;
+  transform: translateX(-50%);
+}
+
+.toast-success {
+  color: var(--color-success-text);
+  background: var(--color-success-bg);
+  border-color: var(--color-success-border);
+}
+
+.toast-danger {
+  color: var(--color-danger-text);
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-border);
+}
+
+.toast-info {
+  color: var(--color-text-muted);
+  background: var(--color-surface-muted);
+}
+
+/* —— 响应式 —— */
+@media (max-width: 1180px) {
+  .app-shell.has-panel {
+    grid-template-columns: var(--rail-width) 240px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 820px) {
+  .app-shell,
+  .app-shell.has-panel {
+    display: block;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .workspace {
+    min-height: 100vh;
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 40;
+    width: min(280px, calc(100vw - 48px));
+    max-height: 100dvh;
+    overflow-y: auto;
+    transform: translateX(-105%);
+    transition: transform 180ms ease;
+    box-shadow: var(--shadow-lg);
+  }
+
+  .app-shell.is-sidebar-open .sidebar {
+    transform: translateX(0);
+  }
+
+  .sidebar-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: none;
+    padding: 0;
+    background: var(--color-overlay);
+    border: 0;
+  }
+
+  .app-shell.is-sidebar-open .sidebar-scrim {
+    display: block;
+  }
+
+  .mobile-menu-button,
+  .mobile-close-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    padding: 0;
+    color: var(--color-text-muted);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+  }
+
+  .mobile-close-button {
+    margin-left: auto;
+  }
+
+  /* 抽屉里用「图标 + 文字」横排，更易点按 */
+  .brand-block {
+    grid-template-columns: auto 1fr auto;
+    justify-items: start;
+    align-items: center;
+  }
+
+  .brand-block > div:nth-child(2) {
+    display: block;
+  }
+
+  .nav-item,
+  .settings-nav-button {
+    grid-template-columns: 22px 1fr;
+    justify-items: start;
+    min-height: 44px;
+    padding: 0 var(--space-3);
+    gap: var(--space-3);
+    font-size: var(--text-md);
+    text-align: left;
+  }
+
+  .nav-item.is-active::before,
+  .settings-nav-button.is-active::before {
+    display: none;
+  }
+
+  .context-panel {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .topbar-actions {
+    width: 100%;
+  }
+
+  .topbar-key {
+    grid-template-columns: 18px minmax(0, 1fr) auto auto;
+    width: 100%;
+  }
+
+  .content-grid {
+    padding: var(--space-4);
+    overflow: visible;
+  }
+
+  .statusbar {
+    padding: 0 var(--space-4);
+  }
+}

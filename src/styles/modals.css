@@ -1,0 +1,220 @@
+/* 弹窗：遮罩 + 各类窗口。 */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+  background: var(--color-overlay);
+}
+
+.execution-window,
+.folder-picker-window,
+.cookie-modal-window,
+.confirm-modal-window,
+.xunlei-qr-window {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 100%;
+  padding: var(--space-5);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.execution-window {
+  width: min(1040px, 100%);
+  max-height: min(760px, calc(100vh - 56px));
+  overflow: auto;
+}
+
+.folder-picker-window {
+  grid-template-rows: auto auto minmax(220px, 1fr) auto;
+  width: min(760px, 100%);
+  max-height: min(720px, calc(100vh - 56px));
+}
+
+.cookie-modal-window {
+  width: min(720px, 100%);
+}
+
+.confirm-modal-window {
+  width: min(440px, 100%);
+}
+
+.xunlei-qr-window {
+  width: min(420px, 100%);
+}
+
+.confirm-modal-message {
+  color: var(--color-text);
+  line-height: 1.6;
+}
+
+.cookie-modal-textarea {
+  min-height: 150px;
+  font-size: var(--text-sm);
+  word-break: break-all;
+}
+
+.modal-hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.xunlei-qr-placeholder,
+.xunlei-qr-code {
+  display: grid;
+  place-items: center;
+  min-height: 286px;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.xunlei-qr-placeholder {
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.xunlei-qr-code svg {
+  width: 260px;
+  height: 260px;
+  background: #ffffff; /* 二维码必须白底黑码，深色模式也不变 */
+}
+
+.xunlei-qr-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.xunlei-qr-meta span {
+  color: var(--color-text-muted);
+}
+
+.xunlei-qr-meta strong {
+  letter-spacing: 0.04em;
+}
+
+.xunlei-review-panel {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(180px, 0.45fr);
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.xunlei-review-panel .wide-field {
+  grid-column: 1 / -1;
+}
+
+/* 目录选择器 */
+.folder-picker-head,
+.folder-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.folder-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: var(--space-2);
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.folder-breadcrumb button {
+  min-height: 28px;
+  padding: 0 10px;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+.folder-breadcrumb button.is-current {
+  color: var(--color-primary-text);
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary-border);
+}
+
+.folder-picker-body {
+  min-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.folder-list {
+  display: grid;
+}
+
+.folder-row-button {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 42px;
+  padding: 0 var(--space-3);
+  color: var(--color-text);
+  text-align: left;
+  background: var(--color-surface);
+  border: 0;
+  border-bottom: 1px solid var(--color-border-soft);
+}
+
+.folder-row-button:hover {
+  background: var(--color-hover);
+}
+
+.folder-row-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 240px;
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.folder-loading svg {
+  animation: spin 0.9s linear infinite;
+}
+
+.folder-picker-footer > div:first-child {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.folder-picker-footer span {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.folder-picker-footer strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

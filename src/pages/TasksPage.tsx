@@ -13,7 +13,7 @@ import { normalizeShareUrl, parseCsvResources, parseTextResources } from '../lib
 import { buildImportItem } from '../lib/engine';
 import type { ImportItem, ProviderAccount, ProviderKey, ShortLinkTarget } from '../types';
 import type { BatchDraft, DomainOption, ParsedResource, QuotaState, YdisksAccountOption } from '../lib/types';
-import { Callout, EmptyState, Field, Metric, SectionTitle, SelectField } from '../components/ui';
+import { Callout, EmptyState, Field, Metric, SelectField, StickyActionBar } from '../components/ui';
 import { ImportTable } from '../components/tables';
 import { DirectorySelectField, FolderPickerModal } from '../components/modals';
 import { ShortLinkTargets } from '../components/fields';
@@ -249,7 +249,6 @@ export function TasksPage({
 
   return (
     <div className="stack task-flow">
-      <SectionTitle title="新建批量任务" />
       <div className="task-wizard">
         {['账号', '资源', '执行'].map((label, index) => (
           <div className="task-wizard-step is-current" key={label}>
@@ -451,13 +450,14 @@ export function TasksPage({
             有资源会等待短链额度。
           </Callout>
         ) : null}
-        <div className="action-row">
-          <button className="primary-button" type="button" disabled={!canSubmit} onClick={submitBatch}>
-            <Play size={18} />
-            创建任务并执行
-          </button>
-        </div>
       </section>
+
+      <StickyActionBar summary={`${validCount} 个资源 · 本次处理 ${executable}${waiting > 0 ? ` · 等待额度 ${waiting}` : ''}`}>
+        <button className="primary-button" type="button" disabled={!canSubmit} onClick={submitBatch}>
+          <Play size={18} />
+          创建任务并执行
+        </button>
+      </StickyActionBar>
     </div>
   );
 }

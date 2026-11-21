@@ -85,13 +85,13 @@ import type {
 
 const corePrimaryPages: CorePageKey[] = ['tasks', 'status', 'history'];
 
-type PageMetaEntry = { label: string; icon: LucideIcon };
+type PageMetaEntry = { label: string; icon: LucideIcon; subtitle?: string };
 
 const corePageMeta: Record<CorePageKey, PageMetaEntry> = {
-  tasks: { label: '任务', icon: FileInput },
-  status: { label: '状态', icon: ListChecks },
-  history: { label: '历史记录', icon: History },
-  settings: { label: '设置', icon: Settings },
+  tasks: { label: '任务', icon: FileInput, subtitle: '批量转存分享链接，并按需登记 Ydisks 短链' },
+  status: { label: '状态', icon: ListChecks, subtitle: '查看运行中、排队中与已暂停的批次' },
+  history: { label: '历史记录', icon: History, subtitle: '已完成与失败的批次，可导出 CSV' },
+  settings: { label: '设置', icon: Settings, subtitle: '网盘账号、后台连接、风控与外观' },
 };
 
 const apiConnectionLabels: Record<ApiConnectionStatus, string> = {
@@ -163,6 +163,9 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
       footer: extensionNav('footer'),
     };
   }, [extensionPages]);
+  const currentExtension = extensionPages.find((entry) => entry.key === activePage);
+  const contextPanel = currentExtension?.panel?.() ?? null;
+  const [statusText, setStatusText] = useState<string | null>(null);
   const currentMeta: PageMetaEntry = corePageMeta[activePage as CorePageKey]
     ?? extensionPages.find((entry) => entry.key === activePage)
     ?? corePageMeta.tasks;
@@ -359,6 +362,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     requestConfirm,
     navigate: selectPage,
     activePage,
+    setStatusText,
     backend: {
       ydisksAccounts,
       domainOptions,
@@ -367,7 +371,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
       deductQuotaLocally,
       syncQuotaFromBackend,
     },
-  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage, activePage,
+  }), [providerAccounts, updateProviderAccount, batches, createBatchStable, hasApiKey, themeMode, setToast, requestConfirm, selectPage, activePage, setStatusText,
     ydisksAccounts, domainOptions, shortlinkOptions, quotaState, deductQuotaLocally, syncQuotaFromBackend]);
 
   const clearApiKey = () => {
@@ -700,7 +704,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
 
   return (
     <AppContext.Provider value={appContextValue}>
-    <div className={`app-shell ${sidebarOpen ? 'is-sidebar-open' : ''}`}>
+    <div className={`app-shell ${sidebarOpen ? 'is-sidebar-open' : ''} ${contextPanel ? 'has-panel' : ''}`}>
       <button
         aria-label="关闭导航菜单"
         className="sidebar-scrim"
@@ -758,6 +762,8 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
         </div>
       </aside>
 
+      {contextPanel ? <section className="context-panel" aria-label="上下文面板">{contextPanel}</section> : null}
+
       <main className="workspace">
         <header className="topbar">
           <div className="topbar-title">
@@ -766,6 +772,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
             </button>
             <div>
               <h1>{currentMeta.label}</h1>
+              {currentMeta.subtitle ? <p className="topbar-subtitle">{currentMeta.subtitle}</p> : null}
             </div>
           </div>
           <div className="topbar-actions">
@@ -809,6 +816,12 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
         <div className="content-grid content-grid-single">
           <section className="page-panel">{page}</section>
         </div>
+        <footer className="statusbar">
+          <span className="statusbar-text">{statusText ?? ''}</span>
+          <span className="statusbar-version">
+            {extensions.brand?.subtitle ?? 'ASSISTANT'} · v{__APP_VERSION__}
+          </span>
+        </footer>
       </main>
       {cookieModalAccount ? (
         <CookiePasteModal

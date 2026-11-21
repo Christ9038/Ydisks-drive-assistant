@@ -1,0 +1,165 @@
+/* 设计令牌：亮色 + 暗色。
+ * 约束：
+ *  1. 品牌蓝（--color-primary 系列）是品牌色，与 logo 一组，不得修改。
+ *  2. 暗色模式的页面 / 表面 / 边框 / 文字中性色必须 R=G=B（正灰，无色偏）——有测试守护（src/__tests__/tokens.test.ts）。
+ *  3. 页面与组件只引用语义令牌；不要在别处写十六进制颜色。 */
+
+:root {
+  color-scheme: light;
+
+  /* 品牌 */
+  --color-primary: #0094f7;
+  --color-primary-strong: #0071e3;
+  --color-primary-hover: #005bb5;
+  --color-primary-soft: #eaf4ff;
+  --color-primary-border: #cfe6ff;
+  --color-primary-text: #0071e3;
+  --color-on-primary: #ffffff;
+
+  /* 状态 */
+  --color-success: #2f9f6b;
+  --color-success-text: #1f7a4f;
+  --color-success-bg: #eaf7ef;
+  --color-success-border: #bfe6cf;
+  --color-warning: #c27a10;
+  --color-warning-text: #8a5a0c;
+  --color-warning-bg: #fff6e5;
+  --color-warning-border: #f8dfb3;
+  --color-danger: #c9505a;
+  --color-danger-text: #a63a43;
+  --color-danger-bg: #fff0f0;
+  --color-danger-border: #ffd9db;
+  --color-info: #287edc;
+  --color-info-text: #0071e3;
+  --color-info-bg: #edf6ff;
+  --color-info-border: #cfe6ff;
+
+  /* 文字 */
+  --color-text: #172033;
+  --color-text-muted: #6b7686;
+  --color-text-subtle: #9aa4b2;
+  --color-code: #3b4658;
+
+  /* 表面 */
+  --color-page: #f4f5f7;
+  --color-surface: #ffffff;
+  --color-surface-soft: #f8f9fb;
+  --color-surface-muted: #f1f3f6;
+  --color-surface-disabled: #eef0f3;
+  --color-hover: #f3f5f8;
+  --color-border: #e3e7ed;
+  --color-border-soft: #eef1f5;
+  --color-border-strong: #cfd6df;
+  --color-overlay: rgba(18, 27, 40, 0.42);
+  --color-sidebar: #ffffff;
+
+  /* 网盘品牌色（图标底色） */
+  --color-provider-quark: #42c2ff;
+  --color-provider-baidu: #5c86ee;
+  --color-provider-xunlei: #8b7cf6;
+
+  /* 阴影 */
+  --shadow-color: rgba(23, 32, 51, 0.06);
+  --shadow-sm: 0 1px 2px var(--shadow-color);
+  --shadow-md: 0 4px 16px var(--shadow-color);
+  --shadow-lg: 0 24px 70px rgba(23, 32, 51, 0.22);
+  --shadow-focus: 0 0 0 3px var(--color-primary-soft);
+
+  /* 形状与间距 */
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* 字体 */
+  --font-sans: "Sarasa Gothic SC", "SarasaGothicSC", "更纱黑体 SC", "更纱黑体", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+
+  /* 外壳尺寸 */
+  --rail-width: 84px;
+  --panel-width: 280px;
+
+  /* 旧别名：Pro 与下游仍在引用，保持指向新令牌 */
+  --brand: var(--color-primary);
+  --brand-dark: var(--color-primary-strong);
+  --brand-soft: var(--color-primary-soft);
+  --blue: var(--color-info);
+  --amber: var(--color-warning);
+  --red: var(--color-danger);
+  --green: var(--color-success);
+  --bg: var(--color-page);
+  --ink: var(--color-text);
+  --muted: var(--color-text-muted);
+  --slate: var(--color-text-muted);
+  --line: var(--color-border);
+  --line-soft: var(--color-border-soft);
+  --line-strong: var(--color-border-strong);
+  --surface: var(--color-surface);
+  --surface-soft: var(--color-surface-soft);
+  --surface-muted: var(--color-surface-muted);
+  --surface-disabled: var(--color-surface-disabled);
+  --selected-bg: var(--color-primary-soft);
+  --danger-text: var(--color-danger-text);
+  --shadow: var(--shadow-md);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* 品牌蓝不变；柔和底 / 描边用半透明叠加在正灰上 */
+  --color-primary-hover: #2e9bf0;
+  --color-primary-soft: rgba(0, 148, 247, 0.16);
+  --color-primary-border: rgba(0, 148, 247, 0.4);
+  --color-primary-text: #58b4fa;
+
+  --color-success: #6fc994;
+  --color-success-text: #7fd3a1;
+  --color-success-bg: rgba(47, 159, 107, 0.16);
+  --color-success-border: rgba(47, 159, 107, 0.36);
+  --color-warning: #f0bf67;
+  --color-warning-text: #f3c97c;
+  --color-warning-bg: rgba(226, 165, 55, 0.14);
+  --color-warning-border: rgba(226, 165, 55, 0.32);
+  --color-danger: #ff8c96;
+  --color-danger-text: #ff9ea6;
+  --color-danger-bg: rgba(219, 98, 108, 0.15);
+  --color-danger-border: rgba(219, 98, 108, 0.34);
+  --color-info: #6db6f5;
+  --color-info-text: #7cc0f7;
+  --color-info-bg: rgba(0, 148, 247, 0.14);
+  --color-info-border: rgba(0, 148, 247, 0.36);
+
+  /* 中性色：全部 R=G=B */
+  --color-text: #ececec;
+  --color-text-muted: #9a9a9a;
+  --color-text-subtle: #6f6f6f;
+  --color-code: #cfcfcf;
+  --color-page: #141414;
+  --color-surface: #1c1c1c;
+  --color-surface-soft: #181818;
+  --color-surface-muted: #242424;
+  --color-surface-disabled: #1f1f1f;
+  --color-hover: #262626;
+  --color-border: #2e2e2e;
+  --color-border-soft: #262626;
+  --color-border-strong: #3d3d3d;
+  --color-overlay: rgba(0, 0, 0, 0.66);
+  --color-sidebar: #181818;
+
+  --shadow-color: rgba(0, 0, 0, 0.32);
+  --shadow-lg: 0 24px 70px rgba(0, 0, 0, 0.6);
+}

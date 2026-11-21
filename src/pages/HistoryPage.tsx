@@ -1,13 +1,14 @@
 //! 历史页：查看已完成 / 失败批次记录，逐条导出 CSV。
 
 import { useState } from 'react';
-import { Archive, ArrowLeft } from 'lucide-react';
+import { Archive, ArrowLeft, CheckCircle2, History as HistoryIcon, XCircle } from 'lucide-react';
 
 import { providerLabels } from '../lib/constants';
 import { providerAccountLabel } from '../lib/guards';
 import type { ProviderAccount } from '../types';
 import type { HistoryRecord } from '../lib/types';
-import { EmptyState, Metric, SectionTitle, StatusPill } from '../components/ui';
+import { useStatusBar } from '../AppContext';
+import { EmptyState, FilterBar, Metric, StatCard, StatusPill } from '../components/ui';
 import { BatchLogPanel, ResultsTable } from '../components/tables';
 
 const historyProviderLabel = (history: HistoryRecord) => {
@@ -30,6 +31,17 @@ export function HistoryPage({ accounts, histories, onExport }: {
 }) {
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const selectedHistory = histories.find((history) => history.id === selectedHistoryId);
+  const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const successCount = histories.filter((history) => history.status === 'success').length;
+  const failedCount = histories.length - successCount;
+  useStatusBar(histories.length > 0 ? `共 ${histories.length} 条 · 成功 ${successCount} · 失败 ${failedCount}` : null);
+  const keyword = search.trim().toLowerCase();
+  const visible = histories.filter((history) => {
+    if (filter === 'success' && history.status !== 'success') return false;
+    if (filter === 'failed' && history.status === 'success') return false;
+    return !keyword || historyDisplayTitle(history, accounts).toLowerCase().includes(keyword);
+  });
 
   if (selectedHistory) {
     return (
@@ -65,29 +77,51 @@ export function HistoryPage({ accounts, histories, onExport }: {
 
   return (
     <div className="stack">
-      <SectionTitle title="历史记录" />
+      <div className="metric-grid">
+        <StatCard icon={HistoryIcon} label="历史批次" value={String(histories.length)} />
+        <StatCard icon={CheckCircle2} label="成功" value={String(successCount)} tone="good" />
+        <StatCard icon={XCircle} label="失败" value={String(failedCount)} tone={failedCount > 0 ? 'danger' : 'good'} />
+      </div>
       {histories.length > 0 ? (
-        <div className="history-list">
-          {histories.map((batch) => (
-            <div className="history-item" key={batch.id}>
-              <div>
-                <strong>{historyDisplayTitle(batch, accounts)}</strong>
-                <span>{batch.createdAt}</span>
-              </div>
-              <StatusPill tone={batch.status === 'success' ? 'success' : 'danger'} label={batch.status === 'success' ? '成功' : '失败'} />
-              <div className="history-counts">
-                <span>总数 {batch.total}</span>
-                <span>完成 {batch.completed}</span>
-                <span>失败 {batch.failed}</span>
-              </div>
-              <button className="ghost-button compact" type="button" onClick={() => setSelectedHistoryId(batch.id)}>
-                查看
-              </button>
+        <>
+          <FilterBar
+            tabs={[
+              { value: 'all', label: '全部', count: histories.length },
+              { value: 'success', label: '成功', count: successCount },
+              { value: 'failed', label: '失败', count: failedCount },
+            ]}
+            activeTab={filter}
+            onTabChange={setFilter}
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="搜索平台或账号"
+          />
+          {visible.length > 0 ? (
+            <div className="history-list">
+              {visible.map((batch) => (
+                <div className="history-item" key={batch.id}>
+                  <div>
+                    <strong>{historyDisplayTitle(batch, accounts)}</strong>
+                    <span>{batch.createdAt}</span>
+                  </div>
+                  <StatusPill tone={batch.status === 'success' ? 'success' : 'danger'} label={batch.status === 'success' ? '成功' : '失败'} />
+                  <div className="history-counts">
+                    <span>总数 {batch.total}</span>
+                    <span>完成 {batch.completed}</span>
+                    <span>失败 {batch.failed}</span>
+                  </div>
+                  <button className="ghost-button compact" type="button" onClick={() => setSelectedHistoryId(batch.id)}>
+                    查看
+                  </button>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          ) : (
+            <EmptyState title="没有符合条件的记录" description="调整筛选条件或清空搜索。" icon={HistoryIcon} />
+          )}
+        </>
       ) : (
-        <EmptyState title="暂无历史记录" description="批次结束后会进入这里。" />
+        <EmptyState title="暂无历史记录" description="批次结束后会进入这里。" icon={HistoryIcon} />
       )}
     </div>
   );

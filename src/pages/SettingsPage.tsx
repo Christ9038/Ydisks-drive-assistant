@@ -9,7 +9,7 @@ import { minimumTransferIntervalSeconds, providerKeys, providerLabels } from '..
 import { isAwaitingProviderLogin, remainingLinksOf } from '../lib/guards';
 import type { ProviderAccount, ProviderKey } from '../types';
 import type { AccountNetworkChoice, ProxyOption, QuotaState, ThemeMode, TransferIntervalSettings } from '../lib/types';
-import { Callout, Metric, SectionTitle, StatusPill, ThemeModeControl } from '../components/ui';
+import { Callout, Metric, StatusPill, ThemeModeControl } from '../components/ui';
 
 /** 设置页：后台连接状态 / 网盘账号管理（内含 `ProviderAccountsPanel` 与 `ProviderCard`）/ 显示与日志。 */
 export function SettingsPage({
@@ -72,7 +72,6 @@ export function SettingsPage({
 }) {
   return (
     <div className="stack">
-      <SectionTitle title="设置" />
       <div className="settings-layout">
         <section className="settings-panel">
           <div className="settings-panel-head">

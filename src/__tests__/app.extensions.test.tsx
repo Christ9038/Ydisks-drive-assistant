@@ -56,7 +56,7 @@ const eventApi = vi.hoisted(() => ({ listen: vi.fn((_event: string, _cb: (e: { p
 vi.mock('@tauri-apps/api/event', () => eventApi);
 
 import App from '../App';
-import { useAppContext } from '../AppContext';
+import { useAppContext, useStatusBar } from '../AppContext';
 import type { AppExtensions } from '../extensions';
 import type { HistoryRecord, ParsedResource } from '../lib/types';
 import type { ProviderAccount } from '../types';
@@ -182,5 +182,33 @@ describe('App 扩展点', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(() => render(<ProbePage />)).toThrow('useAppContext 只能在 <App> 内部使用');
     spy.mockRestore();
+  });
+
+  it('页头显示内置页面的副标题与底部状态栏版本', () => {
+    render(<App extensions={extensions} />);
+    expect(document.querySelector('.topbar-subtitle')?.textContent).toContain('批量转存');
+    expect(document.querySelector('.statusbar-version')?.textContent).toMatch(/v\d/);
+    expect(document.querySelector('.context-panel')).toBeNull();
+    expect(document.querySelector('.app-shell.has-panel')).toBeNull();
+  });
+
+  it('扩展页声明 panel 时出现上下文面板，并可用 useStatusBar 写状态栏', () => {
+    function Page() {
+      useStatusBar('共 3 项');
+      return <div>页面主体</div>;
+    }
+    render(<App extensions={{ pages: [{
+      key: 'withpanel', label: '带面板', icon: Boxes, subtitle: '扩展副标题',
+      panel: () => <div>账号列表</div>, render: () => <Page />,
+    }] }} />);
+    expect(document.querySelector('.context-panel')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '带面板' }));
+    expect(document.querySelector('.context-panel')?.textContent).toContain('账号列表');
+    expect(document.querySelector('.app-shell.has-panel')).toBeTruthy();
+    expect(document.querySelector('.topbar-subtitle')?.textContent).toBe('扩展副标题');
+    expect(document.querySelector('.statusbar-text')?.textContent).toBe('共 3 项');
+    fireEvent.click(screen.getByRole('button', { name: '任务' }));
+    expect(document.querySelector('.statusbar-text')?.textContent).toBe('');
+    expect(document.querySelector('.context-panel')).toBeNull();
   });
 });

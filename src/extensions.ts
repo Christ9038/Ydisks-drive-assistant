@@ -17,6 +17,13 @@ export interface ExtensionPage {
   placement?: 'primary' | 'footer';
   /** 同一位置内的排序，数值小的在前；默认 0，相同则保持注册顺序。 */
   order?: number;
+  /** 页头标题下方的一句话说明（可选，扩展 API v1.3）。 */
+  subtitle?: string;
+  /**
+   * 上下文面板（可选，扩展 API v1.3）：提供后在图标栏与页面之间出现一栏，
+   * 适合放账号列表 / 分类 / 筛选等「选择范围」的内容。
+   */
+  panel?: () => ReactNode;
   /** 页面内容；需要应用数据/能力时在其中使用 `useAppContext()`。 */
   render: () => ReactNode;
 }

@@ -114,7 +114,7 @@ describe('HistoryPage', () => {
     render(<HistoryPage accounts={[account()]} histories={[historyRecord()]} onExport={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: '查看' }));
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
-    expect(screen.getByText('历史记录')).toBeTruthy();
+    expect(screen.getByText('历史批次')).toBeTruthy();
   });
 });
 
@@ -166,7 +166,7 @@ describe('StatusPage', () => {
   it('manual_required 批次使「需处理」指标为 warning 色调（62 分支）', () => {
     render(<StatusPage accounts={[]} batches={[batchRecord({ status: 'manual_required' })]} onCancel={() => {}} onContinue={() => {}} onPause={() => {}} onRetry={() => {}} onRetryItem={() => {}} />);
     // manualCount > 0 -> 需处理 metric tone=warning
-    expect(screen.getByText('需处理')).toBeTruthy();
+    expect(document.querySelector('.metric-warning')?.textContent).toContain('需处理');
   });
 
   it('资源项 waiting_retry 时详情按钮触发 onRetryItem', () => {

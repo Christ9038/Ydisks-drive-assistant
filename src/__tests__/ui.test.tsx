@@ -138,3 +138,74 @@ describe('EmptyState', () => {
     expect(screen.getByText('请新建任务')).toBeTruthy();
   });
 });
+
+import { fireEvent as fe, render as rd, screen as sc } from '@testing-library/react';
+import { Inbox } from 'lucide-react';
+import { AccountCard, Breadcrumb, CapacityBar, EmptyState as ES, FilterBar, MasterDetail, OptionCard, StatCard, StickyActionBar, Tag } from '../components/ui';
+
+describe('Phase 3 组件', () => {
+  it('EmptyState 不传新属性时保持旧结构，传入后显示动作', () => {
+    const { container, rerender } = rd(<ES title="空" description="说明" />);
+    expect(container.querySelector('.empty-state-action')).toBeNull();
+    rerender(<ES title="空" description="说明" icon={Inbox} action={<button type="button">去创建</button>} />);
+    expect(sc.getByRole('button', { name: '去创建' })).toBeTruthy();
+  });
+
+  it('StatCard 保持 metric 结构并支持提示', () => {
+    const { container } = rd(<StatCard label="总数" value="12" tone="good" hint="较昨日 +2" icon={Inbox} />);
+    const el = container.querySelector('.metric.metric-good')!;
+    expect(el.querySelector('span')?.textContent).toBe('总数');
+    expect(el.querySelector('strong')?.textContent).toBe('12');
+    expect(el.querySelector('.stat-card-hint')?.textContent).toBe('较昨日 +2');
+  });
+
+  it('FilterBar 切换标签与搜索', () => {
+    const onTab = vi.fn();
+    const onSearch = vi.fn();
+    rd(<FilterBar tabs={[{ value: 'a', label: '全部', count: 3 }, { value: 'b', label: '失败' }]} activeTab="a" onTabChange={onTab} search="" onSearchChange={onSearch} searchPlaceholder="搜索批次"><span>额外</span></FilterBar>);
+    fe.click(sc.getByRole('tab', { name: '失败' }));
+    expect(onTab).toHaveBeenCalledWith('b');
+    fe.change(sc.getByLabelText('搜索批次'), { target: { value: 'x' } });
+    expect(onSearch).toHaveBeenCalledWith('x');
+    expect(sc.getByRole('tab', { name: /全部/ }).getAttribute('aria-selected')).toBe('true');
+    expect(sc.getByText('额外')).toBeTruthy();
+  });
+
+  it('MasterDetail / StickyActionBar / Tag 渲染内容', () => {
+    rd(<><MasterDetail master={<p>列表</p>} detail={<p>详情</p>} /><StickyActionBar summary="已选 2 项"><button type="button">提交</button></StickyActionBar><Tag tone="info">VIP</Tag></>);
+    expect(sc.getByText('列表')).toBeTruthy();
+    expect(sc.getByText('详情')).toBeTruthy();
+    expect(sc.getByText('已选 2 项')).toBeTruthy();
+    expect(sc.getByText('VIP').className).toContain('tag-info');
+  });
+
+  it('OptionCard 单选语义并可禁用', () => {
+    const onSelect = vi.fn();
+    rd(<><OptionCard title="夸克" description="扫码" selected onSelect={onSelect} /><OptionCard title="百度" selected={false} disabled onSelect={onSelect} /></>);
+    expect(sc.getByRole('radio', { name: /夸克/ }).getAttribute('aria-checked')).toBe('true');
+    fe.click(sc.getByRole('radio', { name: /夸克/ }));
+    fe.click(sc.getByRole('radio', { name: /百度/ }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('CapacityBar 按比例并在高占用时变色，total 为 0 不溢出', () => {
+    const { container, rerender } = rd(<CapacityBar used={95} total={100} />);
+    expect(container.querySelector('.capacity-danger')).toBeTruthy();
+    rerender(<CapacityBar used={75} total={100} label="75 / 100" />);
+    expect(container.querySelector('.capacity-warning')).toBeTruthy();
+    rerender(<CapacityBar used={5} total={0} />);
+    expect(container.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow')).toBe('0');
+  });
+
+  it('AccountCard 可点选并展示容量；Breadcrumb 导航', () => {
+    const onSelect = vi.fn();
+    const onNav = vi.fn();
+    rd(<><AccountCard name="张三" subtitle="夸克" badge={<Tag>VIP</Tag>} status="正常" capacity={{ used: 1, total: 10 }} selected onSelect={onSelect} />
+      <Breadcrumb items={[{ key: 'root', label: '根目录' }, { key: 'a', label: '电影' }]} onNavigate={onNav} /></>);
+    fe.click(sc.getByRole('button', { name: /张三/ }));
+    expect(onSelect).toHaveBeenCalled();
+    fe.click(sc.getByRole('button', { name: '根目录' }));
+    expect(onNav).toHaveBeenCalledWith('root');
+    expect(sc.getByText('电影').getAttribute('aria-current')).toBe('page');
+  });
+});

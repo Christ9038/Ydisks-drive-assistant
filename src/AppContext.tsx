@@ -2,7 +2,7 @@
 //!
 //! 同为**公开 API**。刻意不暴露 API Key 原值（前端本就不持有，仅有 `hasApiKey`）。
 
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect } from 'react';
 
 import type { ConfirmState } from './hooks/useBatchEngine';
 import type { ToastState } from './hooks/useToast';
@@ -41,6 +41,8 @@ export interface AppContextValue {
   activePage: PageKey;
   /** Ydisks 后台资产与额度。 */
   backend: BackendContextValue;
+  /** 设置底部状态栏左侧文案（`null` 清除）；页面请用 `useStatusBar`。扩展 API v1.3。 */
+  setStatusText: (text: string | null) => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);
@@ -52,4 +54,14 @@ export function useAppContext(): AppContextValue {
     throw new Error('useAppContext 只能在 <App> 内部使用');
   }
   return value;
+}
+
+/** 页面挂载期间在底部状态栏显示一段文案（如「共 12 个批次」），卸载或文案为空时清除。 */
+export function useStatusBar(text: string | null): void {
+  // 页面可能脱离 App 单独渲染（如单测），此时静默忽略。
+  const setStatusText = useContext(AppContext)?.setStatusText;
+  useEffect(() => {
+    setStatusText?.(text);
+    return () => setStatusText?.(null);
+  }, [setStatusText, text]);
 }

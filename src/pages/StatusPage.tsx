@@ -3,12 +3,13 @@
 //! 顶部展示批次计数指标；列表展示各批次进度与控制按钮；点击详情进入 `BatchDetailPage`。
 
 import { useState } from 'react';
-import { Pause, Play, RotateCcw, XCircle } from 'lucide-react';
+import { AlertTriangle, Layers, ListChecks, Pause, Play, RotateCcw, XCircle, Zap } from 'lucide-react';
 
 import { providerLabels } from '../lib/constants';
 import type { ProviderAccount } from '../types';
 import type { BatchRecord } from '../lib/types';
-import { BatchStatusPill, EmptyState, Metric, Progress, SectionTitle } from '../components/ui';
+import { useStatusBar } from '../AppContext';
+import { BatchStatusPill, EmptyState, FilterBar, Progress, StatCard } from '../components/ui';
 import { BatchDetailPage } from './BatchDetailPage';
 
 /** 状态页：监控运行 / 排队 / 暂停批次，支持暂停、继续、重试、取消，点击进入批次详情。 */
@@ -30,12 +31,25 @@ export function StatusPage({
   onRetryItem: (batchId: string, itemId: string) => void;
 }) {
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [filter, setFilter] = useState('all');
+  const [search, setSearch] = useState('');
   const selectedBatch = batches.find((batch) => batch.id === selectedBatchId);
   const runningCount = batches.filter((batch) => batch.status === 'running').length;
   const queuedCount = batches.filter((batch) => batch.status === 'queued').length;
   const manualCount = batches.filter((batch) => batch.status === 'manual_required').length;
   const waitingQuotaCount = batches.filter((batch) => batch.status === 'waiting_quota').length;
   const waitingRetryCount = batches.filter((batch) => batch.status === 'waiting_retry').length;
+
+  const attentionCount = manualCount + waitingQuotaCount + waitingRetryCount;
+  useStatusBar(batches.length > 0 ? `未完成 ${batches.length} · 执行中 ${runningCount} · 排队 ${queuedCount}` : null);
+  const keyword = search.trim().toLowerCase();
+  const visibleBatches = batches.filter((batch) => {
+    if (filter === 'running' && batch.status !== 'running') return false;
+    if (filter === 'queued' && batch.status !== 'queued') return false;
+    if (filter === 'attention' && !['manual_required', 'waiting_quota', 'waiting_retry', 'paused'].includes(batch.status)) return false;
+    if (!keyword) return true;
+    return `${providerLabels[batch.provider]} ${batch.providerAccountName} ${batch.ydisksAccountName}`.toLowerCase().includes(keyword);
+  });
 
   if (selectedBatch) {
     return (
@@ -54,17 +68,35 @@ export function StatusPage({
 
   return (
     <div className="stack">
-      <SectionTitle title="任务状态" />
       <div className="metric-grid">
-        <Metric label="未完成批次" value={String(batches.length)} />
-        <Metric label="执行中" value={String(runningCount)} tone="info" />
-        <Metric label="平台排队" value={String(queuedCount)} tone={queuedCount > 0 ? 'warning' : 'good'} />
-        <Metric label="需处理" value={String(manualCount + waitingQuotaCount + waitingRetryCount)} tone={manualCount + waitingQuotaCount + waitingRetryCount > 0 ? 'warning' : 'good'} />
+        <StatCard icon={Layers} label="未完成批次" value={String(batches.length)} />
+        <StatCard icon={Zap} label="执行中" value={String(runningCount)} tone="info" />
+        <StatCard icon={ListChecks} label="平台排队" value={String(queuedCount)} tone={queuedCount > 0 ? 'warning' : 'good'} />
+        <StatCard icon={AlertTriangle} label="需处理" value={String(attentionCount)} tone={attentionCount > 0 ? 'warning' : 'good'} />
       </div>
       {batches.length > 0 ? (
-        <BatchMonitorTable batches={batches} onCancel={onCancel} onContinue={onContinue} onPause={onPause} onRetry={onRetry} onSelect={setSelectedBatchId} />
+        <>
+          <FilterBar
+            tabs={[
+              { value: 'all', label: '全部', count: batches.length },
+              { value: 'running', label: '执行中', count: runningCount },
+              { value: 'queued', label: '排队', count: queuedCount },
+              { value: 'attention', label: '需处理' },
+            ]}
+            activeTab={filter}
+            onTabChange={setFilter}
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="搜索平台或账号"
+          />
+          {visibleBatches.length > 0 ? (
+            <BatchMonitorTable batches={visibleBatches} onCancel={onCancel} onContinue={onContinue} onPause={onPause} onRetry={onRetry} onSelect={setSelectedBatchId} />
+          ) : (
+            <EmptyState title="没有符合条件的批次" description="调整筛选条件或清空搜索。" />
+          )}
+        </>
       ) : (
-        <EmptyState title="暂无未结束批次" description="从任务页创建批次后，会在这里查看运行状态。" />
+        <EmptyState title="暂无未结束批次" description="从任务页创建批次后，会在这里查看运行状态。" icon={ListChecks} />
       )}
     </div>
   );

@@ -172,7 +172,7 @@ describe('App - 浏览器模式（isTauriRuntime=false）', () => {
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
     // createBatch -> onBatchCreated -> selectPage('status')
-    await waitFor(() => expect(screen.getByText('任务状态')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('暂无未结束批次')).toBeTruthy());
   });
 
   it('移动端菜单：打开 / 关闭侧边栏', () => {

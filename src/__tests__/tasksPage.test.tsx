@@ -77,7 +77,6 @@ describe('TasksPage', () => {
 
   it('渲染向导步骤与三段舞台、平台选择器', () => {
     render(<TasksPage {...baseProps()} />);
-    expect(screen.getByText('新建批量任务')).toBeTruthy();
     // 向导步骤（与各舞台标题同名，故用 getAllByText 校验存在）
     expect(screen.getAllByText('账号').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('资源').length).toBeGreaterThanOrEqual(1);
