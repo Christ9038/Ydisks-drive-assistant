@@ -65,7 +65,6 @@ macro_rules! invoke_handler {
             $crate::commands::fetch_backend_quota_command,
             $crate::commands::open_provider_login_window_command,
             $crate::commands::open_xunlei_review_window_command,
-            $crate::commands::open_provider_verify_window_command,
             $crate::commands::close_xunlei_review_window_command,
             $crate::commands::start_xunlei_login_command,
             $crate::commands::check_xunlei_login_command,

@@ -90,7 +90,7 @@ pub fn upsert_account_metadata(
 }
 
 /// 登录成功后由 Rust 原子更新凭证与展示状态。
-/// 只更新凭证（验证窗口里刷新的 Cookie），不改登录名与状态。
+/// 只更新凭证（例如用户在官方窗口里完成验证后刷新的 Cookie），不改登录名与状态。
 pub fn update_account_credential(
     conn: &Connection,
     id: &str,

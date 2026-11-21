@@ -121,31 +121,6 @@ fn with_folder_refs(
         .collect()
 }
 
-/// 删除自己网盘里的文件 / 文件夹（进回收站）。`paths` 为完整路径（百度）。
-///
-/// 目前只有百度已用真实账号验证；夸克、迅雷尚未验证，返回明确的「暂不支持」。
-/// 百度未做过安全验证时返回 stage 为 `baidu_verify` 的错误（`details.verifyUrl`），调用方弹出验证窗口后重试同一调用。
-pub async fn delete_entries(
-    provider: Provider,
-    credential: &str,
-    paths: &[String],
-) -> Result<(), BackendClientError> {
-    match provider {
-        Provider::Baidu => {
-            if credential.trim().is_empty() {
-                return Err(backend_error("baidu_auth", 1001, "百度账号缺少 Cookie，请先重新登录"));
-            }
-            let bdstoken = baidu_get_bdstoken(credential).await?;
-            crate::providers::baidu::baidu_delete(credential, &bdstoken, paths).await
-        }
-        Provider::Quark | Provider::Xunlei | Provider::Unknown => Err(backend_error(
-            "delete_entries",
-            -3,
-            "该网盘的删除接口尚未验证，暂不支持",
-        )),
-    }
-}
-
 /// 百度文件夹的目录引用是完整路径（`path` 字段），不是 `fs_id`，这里按原始条目逐个补齐。
 fn baidu_entries_with_paths(items: &[Value]) -> Vec<ProviderFileEntry> {
     items

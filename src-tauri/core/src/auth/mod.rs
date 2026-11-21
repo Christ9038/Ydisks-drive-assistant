@@ -1,7 +1,6 @@
 //! 网盘登录捕获：从官方登录窗口采集 Cookie / 设备码令牌，校验登录态，
 //! 广播登录完成事件，以及打开各类登录/验证窗口。
 
-pub mod baidu_verify;
 pub mod windows;
 
 use std::time::Duration;

@@ -18,7 +18,7 @@ pub fn extract_baidu_surl(url: &str) -> Option<String> {
 }
 
 /// 构造百度 JSON API 请求头（含 Cookie / Referer / 桌面 Chrome UA）。
-fn baidu_headers(cookie: &str, referer: &str) -> Vec<String> {
+pub fn baidu_headers(cookie: &str, referer: &str) -> Vec<String> {
     vec![
         "Accept: application/json, text/plain, */*".to_string(),
         "Accept-Encoding: identity".to_string(),
@@ -30,7 +30,7 @@ fn baidu_headers(cookie: &str, referer: &str) -> Vec<String> {
 }
 
 /// 在 `baidu_headers` 基础上追加表单提交所需的 `Content-Type` 与 `X-Requested-With`。
-fn baidu_form_headers(cookie: &str, referer: &str) -> Vec<String> {
+pub fn baidu_form_headers(cookie: &str, referer: &str) -> Vec<String> {
     let mut headers = baidu_headers(cookie, referer);
     headers.push("Content-Type: application/x-www-form-urlencoded; charset=UTF-8".to_string());
     headers.push("X-Requested-With: XMLHttpRequest".to_string());
@@ -148,87 +148,6 @@ pub async fn baidu_list_files(
         .unwrap_or_default())
 }
 
-/// 解析 `filemanager?opera=delete` 的响应：`errno=0` 成功（已不存在的条目 `-9` 视为成功），
-/// `errno=132` 返回「需要安全验证」错误（`details.verifyUrl`），其余按逐条 / 整体错误返回。
-fn interpret_delete_response(data: &Value) -> Result<(), BackendClientError> {
-    let errno = data.get("errno").and_then(Value::as_i64).unwrap_or(-1);
-    if errno == i64::from(crate::auth::baidu_verify::BAIDU_VERIFY_ERRNO) {
-        return Err(match data.get("authwidget").and_then(crate::auth::baidu_verify::baidu_verify_url) {
-            Some(url) => crate::auth::baidu_verify::baidu_verify_error(url),
-            None => backend_error("baidu_delete", 132, "百度要求安全验证，但没有返回验证参数"),
-        });
-    }
-    if errno != 0 {
-        return Err(backend_error(
-            "baidu_delete",
-            -4,
-            baidu_response_error_message(data, "百度删除失败"),
-        ));
-    }
-    let failed: Vec<String> = data
-        .get("info")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| !matches!(item.get("errno").and_then(Value::as_i64), None | Some(0) | Some(-9)))
-                .map(|item| as_string(item.get("path")))
-                .collect()
-        })
-        .unwrap_or_default();
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(backend_error(
-            "baidu_delete",
-            -4,
-            format!("{} 个文件删除失败：{}", failed.len(), failed.join("、")),
-        ))
-    }
-}
-
-/// 删除百度网盘里的文件 / 文件夹（进回收站），`paths` 为完整路径。
-/// 百度对删除要求一次性的安全验证：未验证时返回 stage 为 `baidu_verify` 的错误，调用方应弹出验证窗口后重试。
-pub async fn baidu_delete(
-    cookie: &str,
-    bdstoken: &str,
-    paths: &[String],
-) -> Result<(), BackendClientError> {
-    if paths.is_empty() {
-        return Ok(());
-    }
-    if paths.iter().any(|path| !path.starts_with('/') || path == "/") {
-        return Err(backend_error("baidu_delete", -3, "删除路径必须是网盘内的完整路径，且不能是根目录"));
-    }
-    let url = url_with_params(
-        "https://pan.baidu.com/api/filemanager",
-        &[
-            ("opera", "delete".to_string()),
-            ("async", "0".to_string()),
-            ("onnest", "fail".to_string()),
-            ("channel", "chunlei".to_string()),
-            ("web", "1".to_string()),
-            ("app_id", "250528".to_string()),
-            ("bdstoken", bdstoken.to_string()),
-            ("clienttype", "0".to_string()),
-        ],
-    );
-    let form = form_encode_pairs(&[(
-        "filelist",
-        serde_json::to_string(paths).unwrap_or_else(|_| "[]".to_string()),
-    )]);
-    let data = run_http_form_request(
-        "POST",
-        &url,
-        &baidu_form_headers(cookie, "https://pan.baidu.com/disk/home"),
-        Some(&form),
-        "baidu_delete",
-        30,
-    )
-    .await?;
-    interpret_delete_response(&data)
-}
-
 /// 归一化百度分享链接：补全 `https://pan.baidu.com/s/` 前缀，去掉多余查询参数，并在有提取码时拼接 `?pwd=`。
 fn normalize_baidu_share_url(link: &str, pwd: &str) -> String {
     let clean = link.split('?').next().unwrap_or(link).trim();
@@ -247,7 +166,7 @@ fn normalize_baidu_share_url(link: &str, pwd: &str) -> String {
 }
 
 /// 从百度响应中提取可读错误信息，依次尝试 `errmsg` / `show_msg` / `err_msg`，再回退到带 `errno` 的 `fallback`。
-fn baidu_response_error_message(data: &Value, fallback: &str) -> String {
+pub fn baidu_response_error_message(data: &Value, fallback: &str) -> String {
     let message = as_string(data.get("errmsg"))
         .if_empty_then(|| as_string(data.get("show_msg")))
         .if_empty_then(|| as_string(data.get("err_msg")));
@@ -701,29 +620,6 @@ pub async fn transfer_baidu_share(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn delete_response_maps_success_verification_and_failures() {
-        use serde_json::json;
-        assert!(super::interpret_delete_response(&json!({"errno":0,"info":[]})).is_ok());
-        // 已经不存在（-9）按成功处理，便于重试。
-        assert!(super::interpret_delete_response(&json!({"errno":0,"info":[{"errno":-9,"path":"/a"}]})).is_ok());
-        let error = super::interpret_delete_response(&json!({"errno":0,"info":[{"errno":-7,"path":"/a"},{"errno":0,"path":"/b"}]})).unwrap_err();
-        assert!(error.message.contains("1 个") && error.message.contains("/a"));
-        let verify = super::interpret_delete_response(&json!({"errno":132,"info":[],"authwidget":{"saferand":"r1","safesign":"s2","safetpl":"filemanager"}})).unwrap_err();
-        assert_eq!(("baidu_verify", 132), (verify.stage.as_str(), verify.code));
-        assert!(verify.details["verifyUrl"].contains("saferand=r1"));
-        // 132 但没有验证参数：明确报错而不是当成功。
-        assert_eq!("baidu_delete", super::interpret_delete_response(&json!({"errno":132})).unwrap_err().stage);
-        assert!(super::interpret_delete_response(&json!({"errno":-1})).is_err());
-    }
-
-    #[tokio::test]
-    async fn delete_rejects_root_and_relative_paths_before_any_request() {
-        assert!(super::baidu_delete("c", "t", &["/".into()]).await.is_err());
-        assert!(super::baidu_delete("c", "t", &["a/b".into()]).await.is_err());
-        assert!(super::baidu_delete("c", "t", &[]).await.is_ok());
-    }
-
     use super::*;
 
     /// 在阻塞上下文执行异步 future，供 live 测试复用。

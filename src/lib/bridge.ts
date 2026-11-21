@@ -180,14 +180,6 @@ export const openXunleiReviewWindow = async (url: string): Promise<void> => {
   return invoke<void>('open_xunlei_review_window_command', { url });
 };
 
-/** 打开网盘安全验证窗口（目前是百度删除等敏感操作）；完成或关闭后后端广播 `provider-verify-complete`。 */
-export const openProviderVerifyWindow = async (accountId: string, url: string): Promise<void> => {
-  if (!isTauriRuntime()) {
-    throw new Error('请在桌面端完成安全验证');
-  }
-  return invoke<void>('open_provider_verify_window_command', { accountId, url });
-};
-
 /** 关闭指定 label 的迅雷二次验证窗口（验证成功后由前端调用）。 */
 export const closeXunleiReviewWindow = async (label: string): Promise<void> => {
   if (!isTauriRuntime()) {

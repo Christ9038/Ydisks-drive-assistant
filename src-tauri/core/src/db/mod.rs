@@ -137,7 +137,7 @@ pub async fn save_login_result(
     .await
 }
 
-/// 只更新账号凭证（不改登录名与状态）。
+/// 只更新账号凭证（不改登录名与状态）；下游在官方窗口里刷新 Cookie 后用它写回。
 pub async fn update_account_credential(
     app: &AppHandle,
     account_id: String,
