@@ -91,7 +91,7 @@ Module layout:
 - `http/network.rs` — account-level egress: `NetworkConfig` (Direct/Proxy), `with_network(cfg, fut)` task-local scope, `active_client()`, `parse_proxy_url` / `mask_proxy_url`. Outside a scope everything is direct (backward compatible). task-local does NOT cross `tokio::spawn`; re-scope at spawn sites.
 - `import/parser.rs` — share-URL parsing, access-code extraction, dedupe, quota plan.
 - `auth/` — login window orchestration + cookie/token capture (`mod.rs`, `windows.rs`).
-- `backend/` — Ydisks console API client (`client.rs`, `assets.rs`, `links.rs`).
+- `backend/` — Ydisks console API client (`client.rs`, `assets.rs`, `links.rs`, `reports.rs` thin client for `/reports/{dashboard,links,trend,advanced/visit-logs}`; no Tauri commands on purpose — downstream calls it directly).
 - `providers/` — 夸克/百度/迅雷 transfer & folder listing (`mod.rs`, `folders.rs`, `baidu.rs`, `quark.rs`, `xunlei/` dir module with `mod.rs` + `util.rs` pure hashing/signing helpers).
 - `db/` — SQLite persistence (`mod.rs` `DbState`/`init_db`/`migrate`, `schema.rs` (user_version 3), `models.rs`, `account_repo.rs`, `batch_repo.rs`, `proxy_repo.rs` proxy pool + per-account `network_mode`/`proxy_id`).
 
