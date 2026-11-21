@@ -137,6 +137,18 @@ pub async fn save_login_result(
     .await
 }
 
+/// 只更新账号凭证（不改登录名与状态）。
+pub async fn update_account_credential(
+    app: &AppHandle,
+    account_id: String,
+    credential: String,
+) -> Result<(), BackendClientError> {
+    with_connection(app, "db", move |conn| {
+        account_repo::update_account_credential(conn, &account_id, &credential)
+    })
+    .await
+}
+
 /// 在 Tauri `setup` 中初始化数据库并注入为托管状态。
 pub fn init_db(app: &AppHandle) -> Result<(), BackendClientError> {
     let data_dir = app

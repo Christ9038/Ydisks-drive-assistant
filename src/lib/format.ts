@@ -25,6 +25,16 @@ export const formatBackendError = (error: unknown) => {
 };
 
 /**
+ * 百度「安全验证」：删除等敏感操作要求用户在官方页面完成一次短信验证。
+ * 命中（stage=baidu_verify / code=132 且带 verifyUrl）时返回验证页地址，调用方弹窗验证后重试原操作。
+ */
+export const extractBaiduVerifyState = (error: unknown): { needsVerify: boolean; verifyUrl: string } => {
+  const payload = getBackendErrorPayload(error);
+  const verifyUrl = payload?.details?.verifyUrl || '';
+  return { needsVerify: payload?.stage === 'baidu_verify' && Boolean(verifyUrl), verifyUrl };
+};
+
+/**
  * 从错误载荷与消息中解析迅雷二次验证状态。
  *
  * 汇总 reviewUrl（含 deviceid 参数）、creditKey、deviceId、原始 reviewUrl，

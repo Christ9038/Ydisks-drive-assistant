@@ -175,6 +175,12 @@ export interface RustProviderLoginEvent {
   result: RustQuarkLoginResult;
 }
 
+/** 网盘安全验证窗口结束事件负载：`provider-verify-complete` 广播；`verified=false` 表示用户直接关了窗口。 */
+export interface RustProviderVerifyEvent {
+  accountId: string;
+  verified: boolean;
+}
+
 /** 迅雷二次验证完成事件负载：`xunlei-review-complete` 广播，供前端自动继续登录 + 关闭验证窗口。 */
 export interface RustXunleiReviewCompleteEvent {
   /** 触发本次验证的窗口 label，前端据此关闭对应验证窗口。 */

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getBackendErrorPayload, formatBackendError, extractXunleiReviewState } from '../format';
+import { getBackendErrorPayload, formatBackendError, extractXunleiReviewState, extractBaiduVerifyState } from '../format';
 
 describe('getBackendErrorPayload', () => {
   it('含 message 的对象返回载荷', () => {
@@ -39,6 +39,18 @@ describe('formatBackendError', () => {
   it('null / 无 message 对象回落到 String', () => {
     expect(formatBackendError(null)).toBe('null');
     expect(formatBackendError({ stage: 'x' })).toBe('[object Object]');
+  });
+});
+
+describe('extractBaiduVerifyState', () => {
+  it('识别百度安全验证并带出验证页地址', () => {
+    const error = { stage: 'baidu_verify', code: 132, message: '需要验证', details: { verifyUrl: 'https://pan.baidu.com/disk/appeal?x=1' } };
+    expect(extractBaiduVerifyState(error)).toEqual({ needsVerify: true, verifyUrl: 'https://pan.baidu.com/disk/appeal?x=1' });
+  });
+  it('其他错误或缺少地址时不触发验证', () => {
+    expect(extractBaiduVerifyState({ stage: 'baidu_delete', message: 'x' }).needsVerify).toBe(false);
+    expect(extractBaiduVerifyState({ stage: 'baidu_verify', message: 'x' }).needsVerify).toBe(false);
+    expect(extractBaiduVerifyState(new Error('boom'))).toEqual({ needsVerify: false, verifyUrl: '' });
   });
 });
 

@@ -90,6 +90,24 @@ pub fn upsert_account_metadata(
 }
 
 /// 登录成功后由 Rust 原子更新凭证与展示状态。
+/// 只更新凭证（验证窗口里刷新的 Cookie），不改登录名与状态。
+pub fn update_account_credential(
+    conn: &Connection,
+    id: &str,
+    credential: &str,
+) -> Result<(), BackendClientError> {
+    let affected = conn
+        .execute(
+            "UPDATE provider_accounts SET credential=?2, updated_at=?3 WHERE id=?1",
+            params![id, credential, now_iso()],
+        )
+        .map_err(|e| backend_error("db", -7, format!("更新账号凭证失败：{e}")))?;
+    if affected == 0 {
+        return Err(backend_error("db", -3, "账号不存在"));
+    }
+    Ok(())
+}
+
 pub fn save_account_credential(
     conn: &Connection,
     id: &str,

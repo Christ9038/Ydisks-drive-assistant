@@ -18,6 +18,27 @@ pub const XUNLEI_REVIEW_COMPLETE_EVENT: &str = "xunlei-review-complete";
 /// 迅雷二次验证完成时注入脚本导航到的哨兵路径（同源 i.xunlei.com），后端 `on_navigation` 据此捕获 CreditKey。
 pub const XUNLEI_REVIEW_DONE_PATH: &str = "/xlcaptcha/__ydisks_done__";
 
+/// 网盘要求用户在官方页面做安全验证（短信 / 设备等）后，窗口通过它通知前端重试。
+pub const PROVIDER_VERIFY_EVENT: &str = "provider-verify-complete";
+
+/// 百度安全验证页（`/disk/appeal`）验证成功后，注入脚本导航到此同源路径作为完成哨兵。
+pub const BAIDU_VERIFY_DONE_PATH: &str = "/disk/__ydisks_verify_done__";
+
+/// 注入百度安全验证页：官方页面验证成功时向 `window` 发 `verifyCallback` 消息（本窗口是顶层页，消息发给自己），
+/// 脚本收到后跳到完成哨兵。只监听 `https://pan.baidu.com` 来源，不读取页面内容、不参与任何业务逻辑。
+pub const BAIDU_VERIFY_INIT_SCRIPT: &str = r#"
+(function () {
+  window.addEventListener('message', function (event) {
+    if (event.origin !== 'https://pan.baidu.com') return;
+    var data = event.data;
+    try { if (typeof data === 'string') data = JSON.parse(data); } catch (e) { return; }
+    if (data && data.eventName === 'verifyCallback') {
+      location.href = 'https://pan.baidu.com/disk/__ydisks_verify_done__';
+    }
+  }, false);
+})();
+"#;
+
 /// 夸克网盘登录页地址。
 pub const QUARK_LOGIN_URL: &str = "https://pan.quark.cn/";
 

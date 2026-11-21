@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::auth::{
-    capture_provider_login, open_provider_login_window, open_xunlei_review_window,
+    baidu_verify::open_baidu_verify_window, capture_provider_login, open_provider_login_window, open_xunlei_review_window,
     provider_account_info,
 };
 use crate::backend::assets::{fetch_backend_assets, fetch_backend_quota};
@@ -200,6 +200,17 @@ pub async fn open_xunlei_review_window_command(
     url: String,
 ) -> Result<(), BackendClientError> {
     open_xunlei_review_window(app, url).await
+}
+
+/// 打开百度安全验证窗口（删除等敏感操作返回 `errno=132` 时）。完成或关闭后广播 `provider-verify-complete`，前端据此重试。
+#[tauri::command]
+pub async fn open_provider_verify_window_command(
+    app: AppHandle,
+    account_id: String,
+    url: String,
+) -> Result<(), BackendClientError> {
+    let network = crate::db::load_account_network(&app, account_id.clone()).await?;
+    with_network(network, open_baidu_verify_window(app, account_id, url)).await
 }
 
 /// 关闭指定 label 的迅雷二次验证窗口（验证成功后由前端调用）。
