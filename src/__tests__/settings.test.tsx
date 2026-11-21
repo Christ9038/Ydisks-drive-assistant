@@ -131,3 +131,49 @@ describe('SettingsPage - 账号管理', () => {
     expect(screen.getByRole('button', { name: '登录' })).toBeTruthy();
   });
 });
+
+describe('SettingsPage - 代理池与网络方式', () => {
+  const proxies = [{ id: 'p1', name: '香港', maskedUrl: 'socks5://***@10.0.0.1:1080' }];
+
+  it('未传入代理相关属性时不显示网络方式', () => {
+    render(<SettingsPage {...baseProps({ providers: [account()] })} />);
+    expect(screen.queryByText('网络方式')).toBeNull();
+    expect(screen.queryByText(/代理池/)).toBeNull();
+  });
+
+  it('账号卡片切换代理 / 直连会回调账号网络方式', () => {
+    const onAccountNetworkChange = vi.fn().mockResolvedValue(undefined);
+    render(<SettingsPage {...baseProps({
+      providers: [account()], proxies, accountNetworks: {},
+      onProxyAdd: vi.fn(), onProxyDelete: vi.fn(), onAccountNetworkChange,
+    })} />);
+    const select = screen.getByRole('combobox');
+    fireEvent.change(select, { target: { value: 'p1' } });
+    expect(onAccountNetworkChange).toHaveBeenCalledWith('a1', { mode: 'proxy', proxyId: 'p1' });
+    fireEvent.change(select, { target: { value: '' } });
+    expect(onAccountNetworkChange).toHaveBeenLastCalledWith('a1', { mode: 'direct' });
+  });
+
+  it('添加账号时选择代理会随 onProviderAdd 传出', () => {
+    const onProviderAdd = vi.fn();
+    render(<SettingsPage {...baseProps({
+      onProviderAdd, proxies, onProxyAdd: vi.fn(), onProxyDelete: vi.fn(), onAccountNetworkChange: vi.fn(),
+    })} />);
+    fireEvent.click(screen.getAllByRole('button', { name: '添加账号' })[0]);
+    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'p1' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onProviderAdd).toHaveBeenCalledWith('quark', expect.any(String), { mode: 'proxy', proxyId: 'p1' });
+  });
+
+  it('代理池：新增显示后端校验错误，删除回调 id', async () => {
+    const onProxyAdd = vi.fn().mockRejectedValue(new Error('不支持的代理协议 ftp'));
+    const onProxyDelete = vi.fn().mockResolvedValue(undefined);
+    render(<SettingsPage {...baseProps({ proxies, onProxyAdd, onProxyDelete, onAccountNetworkChange: vi.fn() })} />);
+    fireEvent.change(screen.getByPlaceholderText('例如：香港节点'), { target: { value: 'x' } });
+    fireEvent.change(screen.getByPlaceholderText(/socks5:\/\//), { target: { value: 'ftp://h:1' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加代理' }));
+    expect(await screen.findByText('不支持的代理协议 ftp')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(onProxyDelete).toHaveBeenCalledWith('p1');
+  });
+});

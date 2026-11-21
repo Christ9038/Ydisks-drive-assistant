@@ -67,6 +67,7 @@ import { useThemeMode } from './hooks/useThemeMode';
 import { useToast } from './hooks/useToast';
 import { useCookieModal } from './hooks/useCookieModal';
 import { useApiConnection, type ApiConnectionStatus } from './hooks/useApiConnection';
+import { useProxyPool } from './hooks/useProxyPool';
 import { useXunleiLogin } from './hooks/useXunleiLogin';
 import { useBatchEngine, type ConfirmState } from './hooks/useBatchEngine';
 import type { ToastState } from './hooks/useToast';
@@ -79,6 +80,7 @@ import type {
   RustProviderLoginEvent,
   HistoryRecord,
   TransferIntervalSettings,
+  AccountNetworkChoice,
 } from './lib/types';
 
 const corePrimaryPages: CorePageKey[] = ['tasks', 'status', 'history'];
@@ -123,6 +125,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
   const [accountsHydrated, setAccountsHydrated] = useState(!desktopRuntime);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const { toast, setToast } = useToast();
+  const proxyPool = useProxyPool(setToast);
   const {
     apiKey,
     hasApiKey,
@@ -454,7 +457,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
     setXunleiCreditKey,
   } = useXunleiLogin(providerAccounts, updateProviderAccount, setToast);
 
-  const handleProviderAdd = (provider: ProviderKey, displayName: string) => {
+  const handleProviderAdd = (provider: ProviderKey, displayName: string, network?: AccountNetworkChoice) => {
     const nextDisplayName = displayName.trim();
     if (!nextDisplayName) {
       return;
@@ -469,17 +472,26 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
       lastChecked: '刚刚',
     };
     setProviderAccounts((current) => [...current, account]);
-    if (provider === 'xunlei') {
-      openXunleiPasswordLogin(account);
-      return;
-    }
-    void openProviderLogin(account).catch((error) => {
-      updateProviderAccount(account.id, (current) => ({
-        ...current,
-        pendingReason: formatBackendError(error),
-        lastChecked: '刚刚',
-      }));
-    });
+    void (async () => {
+      try {
+        // 登录窗口与后续请求按账号的网络方式出站：账号必须先落库，再写入网络方式，最后才能发起登录。
+        await upsertProviderAccountToDb(account);
+        if (network?.mode === 'proxy') {
+          await proxyPool.changeAccountNetwork(account.id, network);
+        }
+        if (provider === 'xunlei') {
+          openXunleiPasswordLogin(account);
+          return;
+        }
+        await openProviderLogin(account);
+      } catch (error) {
+        updateProviderAccount(account.id, (current) => ({
+          ...current,
+          pendingReason: formatBackendError(error),
+          lastChecked: '刚刚',
+        }));
+      }
+    })();
   };
 
   const handleProviderDelete = (accountId: string) => {
@@ -652,6 +664,11 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
             transferIntervals={transferIntervals}
             onClearApiKey={clearApiKey}
             onDetectApiKey={handleDetectApiKey}
+            proxies={proxyPool.proxies}
+            accountNetworks={proxyPool.accountNetworks}
+            onProxyAdd={proxyPool.addProxy}
+            onProxyDelete={proxyPool.removeProxy}
+            onAccountNetworkChange={proxyPool.changeAccountNetwork}
             onProviderAdd={handleProviderAdd}
             onProviderCheck={handleProviderCheck}
             onProviderClear={handleProviderClear}
@@ -669,7 +686,7 @@ function App({ extensions = liteExtensions }: { extensions?: AppExtensions } = {
       default:
         return extensionPages.find((entry) => entry.key === activePage)?.render() ?? null;
     }
-  }, [extensionPages, extensions.settingsSections, activePage, apiError, apiKey, apiStatusLabel, apiStatusTitle, apiStatusTone, batches, connectedAccountCount, dedupeEnabled, domainOptions, hasApiKey, histories, providerAccounts, quotaState, shortlinkOptions, themeMode, transferIntervals, ydisksAccounts]);
+  }, [extensionPages, extensions.settingsSections, activePage, apiError, apiKey, apiStatusLabel, apiStatusTitle, apiStatusTone, batches, connectedAccountCount, dedupeEnabled, domainOptions, hasApiKey, histories, providerAccounts, proxyPool, quotaState, shortlinkOptions, themeMode, transferIntervals, ydisksAccounts]);
 
 
   return (

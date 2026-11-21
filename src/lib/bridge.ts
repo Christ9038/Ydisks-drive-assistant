@@ -9,6 +9,7 @@
 //! - 登录捕获：`openProviderLogin` / `startXunleiLogin` / `checkXunleiLogin` /
 //!   `openXunleiReviewWindow` / `loginXunleiPassword` / `captureProviderLogin` / `checkProviderLogin`
 //! - 持久化（SQLite）：账号 / 批次 / 历史的增删查
+//! - 代理池与账号网络方式：`listProxies` / `upsertProxy` / `deleteProxy` / `setAccountNetwork` / `listAccountNetworks`
 //! - 导入解析：`parseImport`
 //! - 后台 API：`createBackendLinks` / `loadBackendAssets` / `loadBackendQuota`
 //! - 导出与工具：`downloadHistoryCsv` / `waitForNextPaint` / `isTauriRuntime`
@@ -31,6 +32,9 @@ import type {
   BatchRecord,
   HistoryRecord,
   RustAccountRow,
+  AccountNetworkChoice,
+  ProxyOption,
+  RustAccountNetworkRow,
   RustBackendAssetsSnapshot,
   RustBackendCreationResult,
   RustBackendQuotaSummary,
@@ -590,4 +594,49 @@ export const downloadHistoryCsv = async (history: HistoryRecord): Promise<string
   link.click();
   URL.revokeObjectURL(url);
   return null;
+};
+
+// === 代理池与账号网络方式 ===
+
+export const listProxies = async (): Promise<ProxyOption[]> => {
+  if (!isTauriRuntime()) return [];
+  try { return await invoke<ProxyOption[]>('list_proxies_command'); }
+  catch (error) { throw new Error(formatBackendError(error)); }
+};
+
+/** 新增或更新代理；更新时 `url` 留空表示保持原地址。 */
+export const upsertProxy = async (id: string, name: string, url: string): Promise<ProxyOption> => {
+  if (!isTauriRuntime()) throw new Error('仅桌面端支持代理');
+  try { return await invoke<ProxyOption>('upsert_proxy_command', { id, name, url }); }
+  catch (error) { throw new Error(formatBackendError(error)); }
+};
+
+export const deleteProxy = async (id: string): Promise<void> => {
+  if (!isTauriRuntime()) return;
+  try { await invoke('delete_proxy_command', { id }); }
+  catch (error) { throw new Error(formatBackendError(error)); }
+};
+
+export const setAccountNetwork = async (accountId: string, choice: AccountNetworkChoice): Promise<void> => {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('set_account_network_command', {
+      accountId,
+      networkMode: choice.mode,
+      proxyId: choice.mode === 'proxy' ? choice.proxyId ?? null : null,
+    });
+  } catch (error) { throw new Error(formatBackendError(error)); }
+};
+
+export const listAccountNetworks = async (): Promise<Record<string, AccountNetworkChoice>> => {
+  if (!isTauriRuntime()) return {};
+  try {
+    const rows = await invoke<RustAccountNetworkRow[]>('list_account_networks_command');
+    return Object.fromEntries(rows.map((row) => [
+      row.accountId,
+      row.networkMode === 'proxy' && row.proxyId
+        ? { mode: 'proxy' as const, proxyId: row.proxyId }
+        : { mode: 'direct' as const },
+    ]));
+  } catch (error) { throw new Error(formatBackendError(error)); }
 };

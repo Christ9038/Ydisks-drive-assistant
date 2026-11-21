@@ -8,7 +8,7 @@ import { Archive, ShieldCheck, Trash2 } from 'lucide-react';
 import { minimumTransferIntervalSeconds, providerKeys, providerLabels } from '../lib/constants';
 import { isAwaitingProviderLogin, remainingLinksOf } from '../lib/guards';
 import type { ProviderAccount, ProviderKey } from '../types';
-import type { QuotaState, ThemeMode, TransferIntervalSettings } from '../lib/types';
+import type { AccountNetworkChoice, ProxyOption, QuotaState, ThemeMode, TransferIntervalSettings } from '../lib/types';
 import { Callout, Metric, SectionTitle, StatusPill, ThemeModeControl } from '../components/ui';
 
 /** 设置页：后台连接状态 / 网盘账号管理（内含 `ProviderAccountsPanel` 与 `ProviderCard`）/ 显示与日志。 */
@@ -19,9 +19,14 @@ export function SettingsPage({
   apiStatusTone,
   connectedAccountCount,
   providers,
+  proxies = [],
+  accountNetworks = {},
   quota,
   themeMode,
   transferIntervals,
+  onProxyAdd,
+  onProxyDelete,
+  onAccountNetworkChange,
   onClearApiKey,
   onDetectApiKey,
   onProviderAdd,
@@ -41,12 +46,18 @@ export function SettingsPage({
   apiStatusTone: 'success' | 'warning' | 'danger' | 'info';
   connectedAccountCount: number;
   providers: ProviderAccount[];
+  /** 代理池（地址已脱敏）；未传入时隐藏网络方式相关界面。 */
+  proxies?: ProxyOption[];
+  accountNetworks?: Record<string, AccountNetworkChoice>;
+  onProxyAdd?: (name: string, url: string) => Promise<ProxyOption>;
+  onProxyDelete?: (id: string) => Promise<void>;
+  onAccountNetworkChange?: (accountId: string, choice: AccountNetworkChoice) => Promise<void>;
   quota: QuotaState;
   themeMode: ThemeMode;
   transferIntervals: TransferIntervalSettings;
   onClearApiKey: () => void;
   onDetectApiKey: () => void;
-  onProviderAdd: (provider: ProviderKey, displayName: string) => void;
+  onProviderAdd: (provider: ProviderKey, displayName: string, network?: AccountNetworkChoice) => void;
   onProviderCheck: (accountId: string) => void;
   onProviderClear: (accountId: string) => void;
   onProviderDelete: (accountId: string) => void;
@@ -127,8 +138,14 @@ export function SettingsPage({
               <h3>账号管理</h3>
             </div>
           </div>
+          {onProxyAdd && onProxyDelete ? (
+            <ProxyPoolPanel proxies={proxies} onAdd={onProxyAdd} onDelete={onProxyDelete} />
+          ) : null}
           <ProviderAccountsPanel
             providers={providers}
+            proxies={proxies}
+            accountNetworks={accountNetworks}
+            onNetworkChange={onAccountNetworkChange}
             onAdd={onProviderAdd}
             onCheck={onProviderCheck}
             onClear={onProviderClear}
@@ -164,6 +181,9 @@ export function SettingsPage({
 /** 网盘账号管理面板：按平台分组列出账号，支持新增。 */
 function ProviderAccountsPanel({
   providers,
+  proxies,
+  accountNetworks,
+  onNetworkChange,
   onAdd,
   onCheck,
   onClear,
@@ -172,7 +192,10 @@ function ProviderAccountsPanel({
   onLogin,
 }: {
   providers: ProviderAccount[];
-  onAdd: (provider: ProviderKey, displayName: string) => void;
+  proxies: ProxyOption[];
+  accountNetworks: Record<string, AccountNetworkChoice>;
+  onNetworkChange?: (accountId: string, choice: AccountNetworkChoice) => Promise<void>;
+  onAdd: (provider: ProviderKey, displayName: string, network?: AccountNetworkChoice) => void;
   onCheck: (accountId: string) => void;
   onClear: (accountId: string) => void;
   onDelete: (accountId: string) => void;
@@ -181,6 +204,7 @@ function ProviderAccountsPanel({
 }) {
   const [addingProvider, setAddingProvider] = useState<ProviderKey | null>(null);
   const [accountDraftName, setAccountDraftName] = useState('');
+  const [draftProxyId, setDraftProxyId] = useState('');
   const groupedProviders = useMemo(
     () => providerKeys.map((provider) => ({
       provider,
@@ -197,13 +221,18 @@ function ProviderAccountsPanel({
   const closeAddForm = () => {
     setAddingProvider(null);
     setAccountDraftName('');
+    setDraftProxyId('');
   };
   const submitAddForm = (provider: ProviderKey) => {
     const displayName = accountDraftName.trim();
     if (!displayName) {
       return;
     }
-    onAdd(provider, displayName);
+    if (draftProxyId) {
+      onAdd(provider, displayName, { mode: 'proxy', proxyId: draftProxyId });
+    } else {
+      onAdd(provider, displayName);
+    }
     closeAddForm();
   };
 
@@ -236,6 +265,9 @@ function ProviderAccountsPanel({
                   }}
                 />
               </label>
+              {onNetworkChange ? (
+                <NetworkSelect proxies={proxies} value={draftProxyId} onChange={setDraftProxyId} />
+              ) : null}
               <div className="provider-add-actions">
                 <button className="primary-button compact" type="button" disabled={!accountDraftName.trim()} onClick={() => submitAddForm(group.provider)}>保存</button>
                 <button className="ghost-button compact" type="button" onClick={closeAddForm}>取消</button>
@@ -248,6 +280,11 @@ function ProviderAccountsPanel({
                 <ProviderCard
                   key={provider.id}
                   provider={provider}
+                  proxies={proxies}
+                  network={accountNetworks[provider.id]}
+                  onNetworkChange={onNetworkChange
+                    ? (proxyId) => onNetworkChange(provider.id, proxyId ? { mode: 'proxy', proxyId } : { mode: 'direct' })
+                    : undefined}
                   onCheck={() => onCheck(provider.id)}
                   onClear={() => onClear(provider.id)}
                   onDelete={() => onDelete(provider.id)}
@@ -268,6 +305,9 @@ function ProviderAccountsPanel({
 /** 单个网盘账号卡片：状态、说明与操作按钮（登录 / 检测 / 粘贴 Cookie / 清理 / 删除）。 */
 function ProviderCard({
   provider,
+  proxies,
+  network,
+  onNetworkChange,
   onCheck,
   onClear,
   onDelete,
@@ -275,6 +315,10 @@ function ProviderCard({
   onLogin,
 }: {
   provider: ProviderAccount;
+  proxies: ProxyOption[];
+  network?: AccountNetworkChoice;
+  /** 参数为空字符串表示直连。 */
+  onNetworkChange?: (proxyId: string) => Promise<void>;
   onCheck: () => void;
   onClear: () => void;
   onDelete: () => void;
@@ -310,6 +354,13 @@ function ProviderCard({
       </div>
       <StatusPill tone={tone} label={statusLabel} />
       <p>{description}</p>
+      {onNetworkChange ? (
+        <NetworkSelect
+          proxies={proxies}
+          value={network?.mode === 'proxy' ? network.proxyId ?? '' : ''}
+          onChange={(proxyId) => { void onNetworkChange(proxyId).catch(() => undefined); }}
+        />
+      ) : null}
       <div className="provider-actions">
         <button className="ghost-button compact" type="button" onClick={primaryAction}>
           {primaryActionLabel}
@@ -324,6 +375,100 @@ function ProviderCard({
         ) : null}
         <button className="ghost-button compact" type="button" onClick={onClear}>清理会话</button>
         <button className="ghost-button compact danger" type="button" onClick={onDelete}>删除</button>
+      </div>
+    </div>
+  );
+}
+
+/** 网络方式下拉：直连或代理池中的某个代理。 */
+function NetworkSelect({
+  proxies,
+  value,
+  onChange,
+}: {
+  proxies: ProxyOption[];
+  value: string;
+  onChange: (proxyId: string) => void;
+}) {
+  // 所选代理已不在池中（理论上后端会重置为直连）时仍显示直连，避免下拉框出现空白选项。
+  const current = proxies.some((proxy) => proxy.id === value) ? value : '';
+  return (
+    <label className="field provider-network-field">
+      <span>网络方式</span>
+      <select value={current} onChange={(event) => onChange(event.target.value)}>
+        <option value="">直连</option>
+        {proxies.map((proxy) => (
+          <option key={proxy.id} value={proxy.id}>{`${proxy.name}（${proxy.maskedUrl}）`}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** 代理池管理：新增（地址由 Rust 校验）与删除；删除后引用它的账号自动恢复直连。 */
+function ProxyPoolPanel({
+  proxies,
+  onAdd,
+  onDelete,
+}: {
+  proxies: ProxyOption[];
+  onAdd: (name: string, url: string) => Promise<ProxyOption>;
+  onDelete: (id: string) => Promise<void>;
+}) {
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await onAdd(name.trim(), url.trim());
+      setName('');
+      setUrl('');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="provider-group proxy-pool">
+      <div className="provider-group-head">
+        <div>
+          <span className="eyebrow">网络</span>
+          <h3>代理池（{proxies.length}）</h3>
+        </div>
+      </div>
+      <p className="muted">支持 http / https / socks5 / socks5h。密码只保存在本机，界面不会再次显示；删除代理后，使用它的账号自动改为直连。</p>
+      <div className="provider-add-form">
+        <label className="field provider-add-field">
+          <span>名称</span>
+          <input value={name} placeholder="例如：香港节点" onChange={(event) => setName(event.target.value)} />
+        </label>
+        <label className="field provider-add-field">
+          <span>代理地址</span>
+          <input value={url} placeholder="socks5://user:pass@127.0.0.1:1080" onChange={(event) => setUrl(event.target.value)} />
+        </label>
+        <div className="provider-add-actions">
+          <button className="primary-button compact" type="button" disabled={busy || !name.trim() || !url.trim()} onClick={() => void submit()}>添加代理</button>
+        </div>
+      </div>
+      {error ? <Callout tone="danger" title="代理操作失败">{error}</Callout> : null}
+      <div className="provider-grid">
+        {proxies.length === 0 ? <div className="provider-empty">暂无代理，账号默认直连</div> : proxies.map((proxy) => (
+          <div className="provider-card" key={proxy.id}>
+            <div className="provider-head">
+              <div>
+                <h3>{proxy.name}</h3>
+                <span>{proxy.maskedUrl}</span>
+              </div>
+            </div>
+            <div className="provider-actions">
+              <button className="ghost-button compact danger" type="button" onClick={() => void onDelete(proxy.id).catch((reason) => setError(String(reason instanceof Error ? reason.message : reason)))}>删除</button>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

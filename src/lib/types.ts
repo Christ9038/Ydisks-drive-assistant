@@ -242,3 +242,23 @@ export interface HistoryRecord extends HistoryBatch {
   items: QueueItem[];
   logs?: BatchLogEntry[];
 }
+
+/** 代理池条目：地址已由 Rust 脱敏，密码永不进入前端。 */
+export interface ProxyOption {
+  id: string;
+  name: string;
+  maskedUrl: string;
+}
+
+/** 账号的网络方式选择：直连，或指定代理池里的某个代理。 */
+export interface AccountNetworkChoice {
+  mode: 'direct' | 'proxy';
+  proxyId?: string;
+}
+
+/** Rust `AccountNetworkView` 行。 */
+export interface RustAccountNetworkRow {
+  accountId: string;
+  networkMode: 'direct' | 'proxy';
+  proxyId: string | null;
+}
