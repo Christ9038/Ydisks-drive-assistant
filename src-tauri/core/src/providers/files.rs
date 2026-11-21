@@ -186,14 +186,25 @@ mod tests {
             ("baidu", Provider::Baidu),
             ("xunlei", Provider::Xunlei),
         ] {
-            let Some(credential) = crate::db::testdb::read_connected_credential(key) else {
+            let Some(credential) =
+                crate::db::testdb::read_connected_credential(key).or_else(|| {
+                    std::env::var(format!("YDISKS_LIVE_{}_COOKIE", key.to_uppercase())).ok()
+                })
+            else {
                 eprintln!("跳过 {key}：本机没有已登录账号");
                 continue;
             };
             let entries = runtime
                 .block_on(list_entries(provider, &credential, ""))
                 .unwrap_or_else(|error| panic!("{key} 列目录失败：{error:?}"));
-            eprintln!("{key} 根目录 {} 项", entries.len());
+            let with_time = entries
+                .iter()
+                .filter(|entry| entry.modified_at.is_some())
+                .count();
+            eprintln!(
+                "{key} 根目录 {} 项，其中带修改时间 {with_time} 项",
+                entries.len()
+            );
             assert!(entries
                 .iter()
                 .all(|entry| !entry.id.is_empty() && !entry.name.is_empty()));

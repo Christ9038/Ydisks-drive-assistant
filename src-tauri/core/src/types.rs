@@ -259,6 +259,9 @@ pub struct ProviderFileEntry {
     /// 自己网盘里的文件夹可继续浏览的目录引用（与 [`ProviderFolderItem::folder_ref`] 同格式）；
     /// 文件或分享里的条目为 `None`。
     pub folder_ref: Option<String>,
+    /// 最后修改时间（Unix 秒）；平台未返回或无法解析时为 `None`。
+    /// 取自夸克 `updated_at`（毫秒）/ 百度 `server_mtime`（秒）/ 迅雷 `modified_time`（RFC 3339）。
+    pub modified_at: Option<i64>,
 }
 
 /// 读取一个分享链接的结果，供链接检测使用。

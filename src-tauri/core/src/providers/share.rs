@@ -98,6 +98,7 @@ pub(crate) fn quark_entries(items: &[Value]) -> Vec<ProviderFileEntry> {
                 as_string(item.get("file_name")),
                 item.get("dir").and_then(Value::as_bool).unwrap_or_default(),
                 item.get("size"),
+                modified_at(item.get("updated_at")),
             )
         })
         .collect()
@@ -119,6 +120,7 @@ pub(crate) fn baidu_entries(items: &[Value]) -> Vec<ProviderFileEntry> {
                 name,
                 json_scalar_to_string(item.get("isdir")) == "1",
                 item.get("size"),
+                modified_at(item.get("server_mtime")),
             )
         })
         .collect()
@@ -136,6 +138,7 @@ pub(crate) fn xunlei_entries(data: &Value) -> Vec<ProviderFileEntry> {
                 as_string(item.get("name")),
                 as_string(item.get("kind")) == "drive#folder",
                 item.get("size"),
+                modified_at(item.get("modified_time")),
             )
         })
         .collect()
@@ -147,6 +150,7 @@ fn entry(
     name: String,
     is_dir: bool,
     size: Option<&Value>,
+    modified_at: Option<i64>,
 ) -> Option<ProviderFileEntry> {
     if id.is_empty() || name.is_empty() {
         return None;
@@ -164,7 +168,27 @@ fn entry(
         is_dir,
         size,
         folder_ref: None,
+        modified_at,
     })
+}
+
+/// 把平台的修改时间统一为 Unix 秒：数字（或数字字符串）超过 1e11 视为毫秒，否则为秒；
+/// 字符串走 RFC 3339（迅雷）。0 / 负数 / 无法解析一律视为未知。
+pub(crate) fn modified_at(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    let numeric = value.as_i64().or_else(|| {
+        value
+            .as_str()
+            .and_then(|text| text.trim().parse::<i64>().ok())
+    });
+    let seconds = match numeric {
+        Some(number) if number > 100_000_000_000 => number / 1000,
+        Some(number) => number,
+        None => chrono::DateTime::parse_from_rfc3339(value.as_str()?.trim())
+            .ok()?
+            .timestamp(),
+    };
+    (seconds > 0).then_some(seconds)
 }
 
 #[cfg(test)]
@@ -180,6 +204,7 @@ mod tests {
             is_dir: false,
             size,
             folder_ref: None,
+            modified_at: None,
         }
     }
 
@@ -190,6 +215,7 @@ mod tests {
             is_dir: true,
             size: 0,
             folder_ref: None,
+            modified_at: None,
         }
     }
 
@@ -289,5 +315,45 @@ mod tests {
             .block_on(inspect_share(Provider::Unknown, "c", "https://x"))
             .unwrap_err();
         assert_eq!("provider", err.stage);
+    }
+
+    #[test]
+    fn modified_at_should_normalise_each_platform_format() {
+        // 夸克：毫秒
+        assert_eq!(
+            Some(1_700_000_000),
+            modified_at(Some(&json!(1_700_000_000_123_i64)))
+        );
+        // 百度：秒（数字或字符串）
+        assert_eq!(
+            Some(1_700_000_000),
+            modified_at(Some(&json!(1_700_000_000)))
+        );
+        assert_eq!(Some(1_700_000_000), modified_at(Some(&json!("1700000000"))));
+        // 迅雷：RFC 3339
+        assert_eq!(
+            Some(1_700_000_000),
+            modified_at(Some(&json!("2023-11-14T22:13:20.000+00:00")))
+        );
+        // 未知
+        assert_eq!(None, modified_at(None));
+        assert_eq!(None, modified_at(Some(&json!(0))));
+        assert_eq!(None, modified_at(Some(&json!("not a date"))));
+    }
+
+    #[test]
+    fn entries_should_carry_modified_at() {
+        let quark = quark_entries(&[
+            json!({"fid": "f", "file_name": "a", "dir": false, "size": 1, "updated_at": 1_700_000_000_000_i64}),
+        ]);
+        assert_eq!(Some(1_700_000_000), quark[0].modified_at);
+        let baidu = baidu_entries(&[
+            json!({"fs_id": 1, "server_filename": "a", "isdir": 0, "size": 1, "server_mtime": 1_700_000_000}),
+        ]);
+        assert_eq!(Some(1_700_000_000), baidu[0].modified_at);
+        let xunlei = xunlei_entries(
+            &json!({"files": [{"id": "x", "name": "a", "kind": "drive#file", "size": "1", "modified_time": "2023-11-14T22:13:20Z"}]}),
+        );
+        assert_eq!(Some(1_700_000_000), xunlei[0].modified_at);
     }
 }
