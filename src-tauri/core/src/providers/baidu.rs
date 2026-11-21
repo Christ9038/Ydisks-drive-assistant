@@ -6,9 +6,9 @@ use serde_json::Value;
 
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::{
-    append_cookie, as_string, extract_query_param, form_encode_pairs, generated_passcode,
-    json_scalar_to_string, percent_decode, run_http_form_request, run_http_json_request,
-    take_url_token_after, url_with_params, EmptyStringFallback, EmptyVecFallback,
+    as_string, extract_query_param, form_encode_pairs, generated_passcode, json_scalar_to_string,
+    percent_decode, run_http_form_request, run_http_json_request, set_cookie, take_url_token_after,
+    url_with_params, EmptyStringFallback, EmptyVecFallback,
 };
 use crate::types::{ProviderLoginResult, ProviderTransferResult};
 
@@ -364,7 +364,7 @@ pub async fn baidu_read_share(
             ));
         }
         verified_sekey = percent_decode(&randsk);
-        session_cookie = append_cookie(&session_cookie, "BDCLND", &randsk);
+        session_cookie = set_cookie(&session_cookie, "BDCLND", &randsk);
     }
 
     let mut wx_params = vec![

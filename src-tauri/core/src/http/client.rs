@@ -208,6 +208,21 @@ pub fn append_cookie(cookie: &str, name: &str, value: &str) -> String {
     }
 }
 
+/// 设置 Cookie 项：先删除已有的同名项再追加，保证只剩一个。
+///
+/// 用户常粘贴整段浏览器 Cookie，里面可能带着旧的同名项（如百度 `BDCLND` 是某个分享的验证令牌）；
+/// 只追加会得到两个同名项，服务端取到旧值，导致「提取码验证失败」。
+pub fn set_cookie(cookie: &str, name: &str, value: &str) -> String {
+    let kept = cookie
+        .split(';')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| pair.split('=').next().map(str::trim) != Some(name))
+        .collect::<Vec<_>>()
+        .join("; ");
+    append_cookie(&kept, name, value)
+}
+
 /// 当前自 Unix 纪元起的毫秒时间戳，时钟异常时返回 0。
 pub fn timestamp_ms() -> u128 {
     SystemTime::now()
@@ -548,6 +563,20 @@ mod tests {
             "name=a%20b%26c",
             form_encode_pairs(&[("name", "a b&c".to_string())]),
         );
+    }
+
+    #[test]
+    fn set_cookie_should_replace_existing_pairs_of_the_same_name() {
+        assert_eq!("a=1; k=new", set_cookie("a=1; k=old", "k", "new"));
+        assert_eq!(
+            "a=1; b=2; k=new",
+            set_cookie("k=old; a=1; k=older; b=2", "k", "new")
+        );
+        assert_eq!("k=new", set_cookie("", "k", "new"));
+        // 名称相近的项不受影响
+        assert_eq!("kk=1; k=new", set_cookie("kk=1; k=old", "k", "new"));
+        // 值为空时只清理旧项不追加
+        assert_eq!("a=1", set_cookie("a=1; k=old", "k", ""));
     }
 
     #[test]
