@@ -208,6 +208,7 @@ impl<S: CoreState + Send + Sync + 'static> EnginePorts for StatePorts<S> {
             .await
             .map(|result| TransferOutcome {
                 share_url: result.share_url,
+                saved_fids: result.saved_fids,
             })
         })
     }

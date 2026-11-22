@@ -235,6 +235,9 @@ pub struct QueueItem {
     /// 转存后我的网盘分享链接。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_url: Option<String>,
+    /// 转存后被分享的文件在我的网盘里的 ID（宿主可据此重建分享）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_fids: Option<Vec<String>>,
     /// 后台原始链接 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_link_id: Option<String>,

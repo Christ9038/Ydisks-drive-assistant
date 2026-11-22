@@ -45,6 +45,27 @@ pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct TransferOutcome {
     /// 转存后我的网盘的分享链接。
     pub share_url: String,
+    /// 被分享的文件在我的网盘里的 ID。
+    pub saved_fids: Vec<String>,
+}
+
+/// 一条转存成功后通知宿主的内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferSucceeded {
+    pub batch_id: String,
+    pub item_id: String,
+    pub account_id: String,
+    pub provider: ProviderTag,
+    pub title: String,
+    pub share_url: String,
+    pub saved_fids: Vec<String>,
+}
+
+/// 宿主对引擎事件的可选观察者（Lite 不设置；下游用它把转存结果写入自己的存储）。
+/// 实现应自行吞掉错误：观察者失败不得影响转存本身。
+pub trait EngineObserver: Send + Sync + 'static {
+    /// 一条资源转存成功、分享链接已生成之后调用。
+    fn transfer_succeeded(&self, event: TransferSucceeded) -> PortFuture<'_, ()>;
 }
 
 /// 引擎的外部副作用。
@@ -114,10 +135,24 @@ pub fn build_engine<S>(
 where
     S: crate::state::CoreState + Send + Sync + 'static,
 {
-    BatchEngine::new(
+    build_engine_with_observer(state, limiter, events, None)
+}
+
+/// 同 [`build_engine`]，并设置宿主观察者（Pro 用它把转存结果写入分享台账）。
+pub fn build_engine_with_observer<S>(
+    state: S,
+    limiter: crate::rate_limit::TransferRateLimiter,
+    events: Arc<dyn EventSink>,
+    observer: Option<Arc<dyn EngineObserver>>,
+) -> Arc<BatchEngine>
+where
+    S: crate::state::CoreState + Send + Sync + 'static,
+{
+    BatchEngine::with_observer(
         Arc::new(ports::StatePorts::new(state, limiter)),
         events,
         EngineConfig::default(),
+        observer,
     )
 }
 
@@ -194,6 +229,7 @@ pub struct BatchEngine {
     ports: Arc<dyn EnginePorts>,
     events: Arc<dyn EventSink>,
     config: EngineConfig,
+    observer: Option<Arc<dyn EngineObserver>>,
     inner: Mutex<Inner>,
 }
 
@@ -211,10 +247,21 @@ impl BatchEngine {
         events: Arc<dyn EventSink>,
         config: EngineConfig,
     ) -> Arc<Self> {
+        Self::with_observer(ports, events, config, None)
+    }
+
+    /// 同 [`BatchEngine::new`]，并设置宿主观察者。
+    pub fn with_observer(
+        ports: Arc<dyn EnginePorts>,
+        events: Arc<dyn EventSink>,
+        config: EngineConfig,
+        observer: Option<Arc<dyn EngineObserver>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             ports,
             events,
             config,
+            observer,
             inner: Mutex::new(Inner::default()),
         })
     }
@@ -594,6 +641,19 @@ impl BatchEngine {
         };
         match result {
             Ok(outcome) => {
+                if let Some(observer) = &self.observer {
+                    observer
+                        .transfer_succeeded(TransferSucceeded {
+                            batch_id: batch_id.clone(),
+                            item_id: item.id.clone(),
+                            account_id: account_id.clone(),
+                            provider: item.provider,
+                            title: item.title.clone(),
+                            share_url: outcome.share_url.clone(),
+                            saved_fids: outcome.saved_fids.clone(),
+                        })
+                        .await;
+                }
                 let configured = self.ports.api_key_configured().await;
                 let mut inner = self.lock();
                 if inner.batches.iter().any(|b| b.id == batch_id) {
@@ -618,10 +678,12 @@ impl BatchEngine {
                         // 仅转存模式（无 API Key 或未绑定后台账号）直接完成；否则交给后台登记。
                         let next = derive_transfer_success(&batch, configured);
                         let share_url = outcome.share_url.clone();
+                        let saved_fids = outcome.saved_fids.clone();
                         apply_item(&mut inner, &batch_id, &item.id, move |current| QueueItem {
                             error: None,
                             progress: next.progress,
                             share_url: Some(share_url),
+                            saved_fids: Some(saved_fids),
                             status: next.status,
                             step: next.step,
                             ..current
@@ -965,6 +1027,7 @@ mod tests {
                     Some(message) => Err(crate::error::backend_error("transfer", 500, message)),
                     None => Ok(TransferOutcome {
                         share_url: "https://pan.quark.cn/s/mine".into(),
+                        saved_fids: vec!["fid-1".into()],
                     }),
                 }
             })
@@ -1093,6 +1156,72 @@ mod tests {
         assert_eq!(ports.originals.load(Ordering::SeqCst), 0);
         assert_eq!(ports.archived.lock().unwrap().len(), 1);
         assert_eq!(events.count(EVENT_BATCH_COMPLETED), 1);
+    }
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        events: Mutex<Vec<TransferSucceeded>>,
+    }
+
+    impl EngineObserver for RecordingObserver {
+        fn transfer_succeeded(&self, event: TransferSucceeded) -> PortFuture<'_, ()> {
+            Box::pin(async move {
+                self.events.lock().unwrap().push(event);
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn observer_receives_every_successful_transfer_with_saved_ids() {
+        let ports = Arc::new(FakePorts::default());
+        let observer = Arc::new(RecordingObserver::default());
+        let events = Arc::new(RecordingEvents::default());
+        let engine = BatchEngine::with_observer(
+            ports.clone(),
+            events,
+            EngineConfig::default(),
+            Some(observer.clone()),
+        );
+        engine.create_batch(draft("", vec![], 2));
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
+        let seen = observer.events.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].share_url, "https://pan.quark.cn/s/mine");
+        assert_eq!(seen[0].saved_fids, vec!["fid-1".to_string()]);
+        assert_eq!(seen[0].provider, ProviderTag::Quark);
+        let history = &engine.snapshot().histories[0];
+        assert_eq!(
+            history.items[0].saved_fids.as_deref(),
+            Some(&["fid-1".to_string()][..])
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_transfer_does_not_notify_the_observer() {
+        let ports = Arc::new(FakePorts {
+            transfer_error: Some("网络错误"),
+            ..Default::default()
+        });
+        let observer = Arc::new(RecordingObserver::default());
+        let engine = BatchEngine::with_observer(
+            ports,
+            Arc::new(RecordingEvents::default()),
+            EngineConfig::default(),
+            Some(observer.clone()),
+        );
+        engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| {
+            s.batches[0].items[0].status == TaskStatus::WaitingRetry
+        })
+        .await;
+        assert!(observer.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn items_saved_before_saved_fids_existed_still_load() {
+        let json = r#"{"id":"i","provider":"quark","sourceUrl":"u","title":"t","status":"done","step":"s","progress":100.0}"#;
+        let item: QueueItem = serde_json::from_str(json).unwrap();
+        assert!(item.saved_fids.is_none());
     }
 
     #[tokio::test]
