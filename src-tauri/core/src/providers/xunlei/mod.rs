@@ -192,6 +192,11 @@ fn xunlei_api_body_error(data: &Value, stage: &str, fallback: &str) -> Option<Ba
     Some(backend_error(stage, error_code, message))
 }
 
+/// 访问令牌过期 / 无效的错误码：body 里的 `error_code`（4122 / 4121 / 10 / 16），或 HTTP 状态 401。
+fn xunlei_token_expired_code(code: i32) -> bool {
+    matches!(code, 401 | 4122 | 4121 | 10 | 16)
+}
+
 /// 判断错误是否需要刷新验证码 token（code=9 或信息含「验证码无效」/captcha 等关键字）。
 fn xunlei_error_requires_captcha_refresh(error: &BackendClientError) -> bool {
     let message = error.message.to_ascii_lowercase();
@@ -852,10 +857,15 @@ async fn xunlei_json_request(
                 last_error = Some(error);
                 continue;
             }
+            Err(error) if xunlei_token_expired_code(error.code) => {
+                xunlei_refresh_access_token(credential).await?;
+                last_error = Some(error);
+                continue;
+            }
             Err(error) => return Err(error),
         };
         if let Some(error) = xunlei_api_body_error(&data, stage, "迅雷接口请求失败") {
-            if matches!(error.code, 4122 | 4121 | 10 | 16) {
+            if xunlei_token_expired_code(error.code) {
                 xunlei_refresh_access_token(credential).await?;
                 last_error = Some(error);
                 continue;
@@ -904,10 +914,17 @@ pub async fn xunlei_json_get(
                     last_error = Some(error);
                     continue;
                 }
+                // 访问令牌过期时迅雷回 HTTP 401：严格 GET 把状态码当错误码返回，必须在这里刷新令牌后重试，
+                // 否则令牌一过期（约 2 小时）所有只读接口都会报“帐号认证失败”。
+                Err(error) if xunlei_token_expired_code(error.code) => {
+                    xunlei_refresh_access_token(credential).await?;
+                    last_error = Some(error);
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
         if let Some(error) = xunlei_api_body_error(&data, stage, "迅雷接口请求失败") {
-            if matches!(error.code, 4122 | 4121 | 10 | 16) {
+            if xunlei_token_expired_code(error.code) {
                 xunlei_refresh_access_token(credential).await?;
                 last_error = Some(error);
                 continue;
@@ -962,7 +979,7 @@ pub async fn xunlei_validate_drive_access(
                         "xunlei_auth",
                         error.code,
                         format!(
-                            "迅雷授权无法访问文件目录：{}，请重新扫码登录",
+                            "迅雷授权无法访问文件目录：{}，请重新登录",
                             error.message
                         ),
                     )
@@ -976,7 +993,7 @@ pub async fn xunlei_validate_drive_access(
         backend_error(
             "xunlei_auth",
             1002,
-            "迅雷授权无法访问文件目录，请重新扫码登录",
+            "迅雷授权无法访问文件目录，请重新登录",
         )
     }))
 }
@@ -1223,6 +1240,17 @@ pub(crate) async fn check_xunlei_login_status(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expired_access_token_codes_trigger_a_refresh() {
+        // HTTP 401 是令牌过期的常见形态；其余是 body 里的 error_code。
+        for code in [401, 4122, 4121, 10, 16] {
+            assert!(xunlei_token_expired_code(code), "{code}");
+        }
+        for code in [0, 9, 403, 404, 500, 1007] {
+            assert!(!xunlei_token_expired_code(code), "{code}");
+        }
+    }
+
     use super::*;
     use crate::error::backend_error;
 
