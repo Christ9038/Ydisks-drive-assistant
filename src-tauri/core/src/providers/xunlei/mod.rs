@@ -872,6 +872,18 @@ async fn xunlei_json_request(
     Err(last_error.unwrap_or_else(|| backend_error(stage, 1002, "迅雷接口重试失败")))
 }
 
+/// 执行迅雷带鉴权的 POST（JSON 请求体）：重试与自动刷新逻辑同 `xunlei_json_request`。
+/// 供下游版本调用 Lite 没有用到的写接口；Lite 自身不据此提供新功能。
+pub async fn xunlei_json_post(
+    credential: &mut XunleiCredential,
+    url: &str,
+    body: &Value,
+    stage: &str,
+    max_time: u32,
+) -> Result<Value, BackendClientError> {
+    xunlei_json_request(credential, "POST", url, Some(body), stage, max_time).await
+}
+
 /// 执行迅雷带鉴权的 GET 请求：重试与自动刷新逻辑同 `xunlei_json_request`，用于只读接口。
 pub async fn xunlei_json_get(
     credential: &mut XunleiCredential,

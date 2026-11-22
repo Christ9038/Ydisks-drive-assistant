@@ -40,7 +40,11 @@ pub async fn inspect_share(
             let share_id = extract_xunlei_share_id(source_url)
                 .ok_or_else(|| backend_error("xunlei_parse", -3, "无法识别迅雷分享链接"))?;
             let pass_code = extract_query_param(source_url, "pwd").unwrap_or_default();
-            xunlei_entries(&xunlei_browse_share(&mut credential, &share_id, &pass_code).await?)
+            let browse = xunlei_browse_share(&mut credential, &share_id, &pass_code).await?;
+            if let Some(error) = xunlei_ended_share_error(&browse) {
+                return Err(error);
+            }
+            xunlei_entries(&browse)
         }
         Provider::Unknown => return Err(backend_error("provider", -3, "不支持的网盘平台")),
     };
@@ -53,6 +57,20 @@ pub async fn inspect_share(
         title,
         entries,
     })
+}
+
+/// 迅雷对已取消 / 已过期的分享不报错，而是正常返回空文件列表，状态写在 `share_status`
+/// （`DELETED` = 分享已删除，`EXPIRED` = 分享已过期，文案在 `share_status_text`）。
+/// 不识别的话会被当成“分享里没有文件”，所以在这里转成明确的错误。
+fn xunlei_ended_share_error(browse: &serde_json::Value) -> Option<BackendClientError> {
+    let status = browse.get("share_status").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let fallback = match status {
+        "DELETED" => "分享已删除",
+        "EXPIRED" => "分享已过期",
+        _ => return None,
+    };
+    let text = browse.get("share_status_text").and_then(serde_json::Value::as_str).unwrap_or_default();
+    Some(backend_error("xunlei_share", -4, if text.is_empty() { fallback } else { text }))
 }
 
 /// 用自己网盘里已有的文件创建永久分享（平台随机提取码），返回带提取码的分享链接。
@@ -194,6 +212,16 @@ pub(crate) fn modified_at(value: Option<&Value>) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xunlei_deleted_and_expired_shares_are_errors_not_empty_lists() {
+        let deleted = xunlei_ended_share_error(&serde_json::json!({"share_status": "DELETED", "share_status_text": "分享已删除", "files": []})).unwrap();
+        assert_eq!(("xunlei_share", "分享已删除"), (deleted.stage.as_str(), deleted.message.as_str()));
+        let expired = xunlei_ended_share_error(&serde_json::json!({"share_status": "EXPIRED"})).unwrap();
+        assert_eq!("分享已过期", expired.message);
+        assert!(xunlei_ended_share_error(&serde_json::json!({"share_status": "OK", "files": []})).is_none());
+        assert!(xunlei_ended_share_error(&serde_json::json!({})).is_none());
+    }
     use pretty_assertions::assert_eq;
     use serde_json::json;
 
