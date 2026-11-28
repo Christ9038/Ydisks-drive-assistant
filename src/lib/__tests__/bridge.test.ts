@@ -641,10 +641,10 @@ describe('openConsole', () => {
     expect(invoke).toHaveBeenCalledWith('open_console_command');
   });
 
-  it('浏览器环境打开统计后台新标签页', async () => {
+  it('纯浏览器预览没有服务器地址，不打开任何默认站点', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue({} as Window);
-    await expect(openConsole()).resolves.toBeUndefined();
-    expect(open).toHaveBeenCalledWith('https://console.ydisks.com', '_blank', 'noopener,noreferrer');
+    await expect(openConsole()).rejects.toThrow('未配置服务器地址');
+    expect(open).not.toHaveBeenCalled();
     open.mockRestore();
   });
 });
@@ -653,8 +653,9 @@ describe('openConsole 服务模式', () => {
   it('HTTP 服务（有后端、无原生界面）也用新标签页，不调用桌面命令', async () => {
     (window as unknown as { __YDISKS_TRANSPORT__?: string }).__YDISKS_TRANSPORT__ = 'http';
     const open = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+    vi.mocked(invoke).mockResolvedValueOnce('https://console.example.com');
     await expect(openConsole()).resolves.toBeUndefined();
-    expect(open).toHaveBeenCalled();
+    expect(open).toHaveBeenCalledWith('https://console.example.com', '_blank', 'noopener,noreferrer');
     expect(invoke).not.toHaveBeenCalledWith('open_console_command');
     open.mockRestore();
     delete (window as unknown as { __YDISKS_TRANSPORT__?: string }).__YDISKS_TRANSPORT__;

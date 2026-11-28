@@ -158,8 +158,8 @@ pub async fn open_log_dir_command(app: AppHandle) -> Result<String, BackendClien
 /// 在系统默认浏览器中打开 Ydisks 统计后台。
 #[tauri::command]
 pub async fn open_console_command() -> Result<(), BackendClientError> {
-    open::that(crate::config::DEFAULT_CONSOLE_API_BASE)
-        .map_err(|e| backend_error("console", -1, format!("打开统计后台失败：{e}")))
+    let url = crate::backend::client::console_endpoint("", "console")?;
+    open::that(url).map_err(|e| backend_error("console", -1, format!("打开统计后台失败：{e}")))
 }
 
 #[cfg(test)]

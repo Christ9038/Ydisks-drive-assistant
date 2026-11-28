@@ -3,9 +3,6 @@
 //! 集中存放后端 API 地址、各网盘登录入口、迅雷 SDK 常量，
 //! 以及注入到登录/验证窗口的内联脚本。避免业务模块硬编码魔法值。
 
-/// Ydisks 控制台 API 默认地址。
-pub const DEFAULT_CONSOLE_API_BASE: &str = "https://console.ydisks.com";
-
 /// 后台返回的「短链额度不足」错误码。
 pub const QUOTA_LIMITED_CODE: i32 = 1101;
 

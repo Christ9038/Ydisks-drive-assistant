@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::{DEFAULT_CONSOLE_API_BASE, QUOTA_LIMITED_CODE};
+use crate::config::QUOTA_LIMITED_CODE;
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::run_http_request;
 
@@ -85,13 +85,37 @@ pub struct ApiEnvelope {
     data: Value,
 }
 
-/// 控制台 API 基地址，可由 `YDISKS_CONSOLE_API_BASE` 环境变量覆盖。
+/// 控制台地址：运行时的 `YDISKS_CONSOLE_API_BASE` 优先，其次编译时的同名变量；都没有时为空字符串。
+/// 代码里没有默认地址。
 pub fn console_api_base() -> String {
-    std::env::var("YDISKS_CONSOLE_API_BASE")
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_CONSOLE_API_BASE.to_string())
+    first_address([
+        std::env::var("YDISKS_CONSOLE_API_BASE").ok().as_deref(),
+        option_env!("YDISKS_CONSOLE_API_BASE"),
+    ])
+}
+
+/// 取第一个非空白的地址，去掉首尾空白与结尾斜杠。
+fn first_address(candidates: [Option<&str>; 2]) -> String {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|value| value.trim().trim_end_matches('/'))
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 拼出接口完整地址；没有配置服务器地址时报错，不会向任何默认地址发请求。
+pub fn console_endpoint(path: &str, stage: &str) -> Result<String, BackendClientError> {
+    let base = console_api_base();
+    if base.is_empty() {
+        return Err(backend_error(
+            stage,
+            -3,
+            "本版本未配置服务器地址（编译时设置 YDISKS_CONSOLE_API_BASE）",
+        ));
+    }
+    Ok(format!("{base}{path}"))
 }
 
 /// 校验后台信封：`code == 0` 返回 `data`，否则按 `stage` 构造错误；
@@ -134,7 +158,7 @@ pub async fn run_backend_json_request_with_timeout<T: Serialize>(
 ) -> Result<Value, BackendClientError> {
     let auth_header = auth.into().header()?;
 
-    let url = format!("{}{}", console_api_base(), path);
+    let url = console_endpoint(path, stage)?;
     let body = body
         .map(|payload| {
             serde_json::to_vec(payload)
@@ -303,5 +327,18 @@ mod tests {
             result.is_err(),
             "missing `data` field must fail deserialization"
         );
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::first_address;
+
+    #[test]
+    fn runtime_address_wins_and_blank_values_are_ignored() {
+        let built = Some("https://built.example.com/");
+        assert_eq!(first_address([Some(" https://run.example.com// "), built]), "https://run.example.com");
+        assert_eq!(first_address([Some("  "), built]), "https://built.example.com");
+        assert_eq!(first_address([None, Some("")]), "");
     }
 }

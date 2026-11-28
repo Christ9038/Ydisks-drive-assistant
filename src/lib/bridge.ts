@@ -544,11 +544,23 @@ export const openLogDir = async (): Promise<string> => {
   }
 };
 
+/** 本版本连接的服务器地址；未配置时为空字符串。 */
+export const getConsoleUrl = async (): Promise<string> => {
+  try {
+    return await invoke<string>('get_console_url_command');
+  } catch (error) {
+    throw new Error(formatBackendError(error));
+  }
+};
+
 /** 打开 Ydisks 统计后台：桌面端交给系统默认浏览器，浏览器开发环境使用新标签页。 */
 export const openConsole = async (): Promise<void> => {
-  const url = 'https://console.ydisks.com';
   // 没有后端（浏览器预览）或没有原生能力（服务模式）时，用新标签页打开。
   if (!hasNativeUi()) {
+    const url = hasBackend() ? await getConsoleUrl() : '';
+    if (!url) {
+      throw new Error('本版本未配置服务器地址');
+    }
     const opened = window.open(url, '_blank', 'noopener,noreferrer');
     if (!opened) {
       throw new Error('无法打开统计后台，请检查浏览器弹窗设置');

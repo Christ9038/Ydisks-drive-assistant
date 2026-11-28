@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::backend::assets::{fetch_backend_assets, fetch_backend_quota};
+use crate::backend::client::console_api_base;
 use crate::backend::links::{
     build_original_link_payload, build_short_link_payloads, create_backend_links,
     create_original_link, create_short_link,
@@ -378,6 +379,9 @@ fn register_settings<S: CoreState + Clone + Send + Sync + 'static>(r: &mut S0<S>
             transfer_intervals,
             has_api_key,
         })
+    });
+    cmd!(r, "get_console_url_command", |_c| {
+        Ok::<_, BackendClientError>(console_api_base())
     });
     cmd!(r, "set_transfer_intervals_command", |c, {intervals: TransferIntervals}| {
         Ok::<_, BackendClientError>(

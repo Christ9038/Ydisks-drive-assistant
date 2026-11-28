@@ -4,3 +4,4 @@ coverage/
 src-tauri/target/
 src-tauri/gen/
 .local/
+.env
