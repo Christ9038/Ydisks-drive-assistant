@@ -64,12 +64,35 @@ pub struct ReportTrend {
     pub points: Vec<ReportTrendPoint>,
 }
 
-/// 高级报表导出文件信息；尚未生成时两个字段都为空。
+/// 一条访问记录（字段与 swagger `VisitLogItem` 一致）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AdvancedVisitLogs {
-    pub export_date: Option<String>,
-    pub download_url: Option<String>,
+pub struct VisitLogItem {
+    pub id: String,
+    pub visit_time: String,
+    pub device_type: String,
+    pub visitor_id: String,
+    pub related_visitor_id: Option<String>,
+    pub redirect_result: String,
+    pub link_id: Option<String>,
+    pub original_link_id: Option<String>,
+    pub account_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub has_pc_session: bool,
+    pub pc_transfer: bool,
+    pub extraction_enabled: bool,
+    pub extraction_valid: Option<bool>,
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
+}
+
+/// 一页访问记录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisitLogPage {
+    pub items: Vec<VisitLogItem>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
 }
 
 fn validate_date(value: &str, field: &str) -> Result<(), BackendClientError> {
@@ -202,14 +225,39 @@ pub async fn fetch_report_links(
     .await
 }
 
-/// 高级报表导出文件信息。未开通 `ADVANCED_REPORTING` 时后端返回权限错误，原样透传。
-pub async fn fetch_advanced_visit_logs(
+/// 访问明细路径；时间为 RFC 3339，区间左闭右开，跨度不超过 24 小时。
+pub fn visit_logs_path(
+    start_time: &str,
+    end_time: &str,
+    cursor: Option<&str>,
+    limit: u32,
+) -> String {
+    let mut path = format!(
+        "/api/v1/reports/visit-logs?start_time={}&end_time={}&limit={}",
+        percent_encode(start_time),
+        percent_encode(end_time),
+        limit.clamp(1, 2000)
+    );
+    if let Some(cursor) = cursor.filter(|v| !v.is_empty()) {
+        path.push_str("&cursor=");
+        path.push_str(&percent_encode(cursor));
+    }
+    path
+}
+
+/// 访问明细一页。账号没有有效的桌面端 Pro 订阅时后端返回权限错误，原样透传。
+pub async fn fetch_visit_logs(
     auth: impl Into<BackendAuth<'_>>,
-) -> Result<AdvancedVisitLogs, BackendClientError> {
+    start_time: &str,
+    end_time: &str,
+    cursor: Option<&str>,
+    limit: u32,
+) -> Result<VisitLogPage, BackendClientError> {
     let auth = auth.into();
-    let data = get_json(auth, "/api/v1/reports/advanced/visit-logs", "reports").await?;
+    let path = visit_logs_path(start_time, end_time, cursor, limit);
+    let data = get_json(auth, &path, "reports").await?;
     serde_json::from_value(data)
-        .map_err(|e| backend_error("reports", -6, format!("解析高级报表信息失败：{e}")))
+        .map_err(|e| backend_error("reports", -6, format!("解析访问明细失败：{e}")))
 }
 
 #[cfg(test)]
@@ -277,16 +325,11 @@ mod tests {
     }
 
     #[test]
-    fn advanced_logs_allows_not_generated_yet() {
-        let none: AdvancedVisitLogs = serde_json::from_value(
-            serde_json::json!({ "export_date": null, "download_url": null }),
-        )
-        .unwrap();
-        assert_eq!(AdvancedVisitLogs::default(), none);
-        let some: AdvancedVisitLogs = serde_json::from_value(
-            serde_json::json!({ "export_date": "2026-11-20", "download_url": "https://x/y.csv" }),
-        )
-        .unwrap();
-        assert_eq!(Some("2026-11-20".to_string()), some.export_date);
+    fn visit_logs_path_encodes_values_and_clamps_limit() {
+        assert_eq!(
+            "/api/v1/reports/visit-logs?start_time=2026-11-01T00%3A00%3A00Z&end_time=2026-11-02T00%3A00%3A00Z&limit=2000",
+            visit_logs_path("2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z", Some(""), 9999)
+        );
+        assert!(visit_logs_path("a", "b", Some("c+d"), 0).ends_with("&limit=1&cursor=c%2Bd"));
     }
 }
