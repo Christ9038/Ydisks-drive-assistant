@@ -11,8 +11,11 @@ use crate::types::{
 };
 
 /// 从后台响应 JSON 解析短链配额摘要（剩余数 = 上限 - 已用，下溢截断为 0）。
+///
+/// 上限为基础 `max_links` 加购买名额 `purchased_links`；旧版后台没有后者，按 0 处理。
 fn parse_quota(data: &Value) -> BackendQuotaSummary {
-    let max_links = as_u32(data.get("max_links"));
+    let max_links =
+        as_u32(data.get("max_links")).saturating_add(as_u32(data.get("purchased_links")));
     let used_links = as_u32(data.get("used_links"));
     BackendQuotaSummary {
         max_links,
@@ -124,6 +127,19 @@ pub async fn fetch_backend_quota(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_quota_should_count_purchased_links() {
+        let quota = parse_quota(&serde_json::json!({
+            "max_links": 100,
+            "purchased_links": 50,
+            "used_links": 120,
+            "shortlink_access_status": "NORMAL"
+        }));
+
+        assert_eq!(150, quota.max_links);
+        assert_eq!(30, quota.remaining_links);
+    }
 
     #[test]
     fn parse_backend_assets_should_match_swagger_response_shape() {
