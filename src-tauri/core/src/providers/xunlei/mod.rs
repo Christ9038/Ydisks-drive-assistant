@@ -1079,12 +1079,15 @@ pub async fn xunlei_create_share(
         ));
     }
     if !share_url.contains("pwd=") {
+        // 迅雷不一定采用我们传入的提取码，以返回的 pass_code 为准；只有它缺失时才退回自己生成的。
+        let server_pwd = as_string(share.get("pass_code"));
+        let pwd = if server_pwd.is_empty() { &new_pwd } else { &server_pwd };
         share_url.push_str(if share_url.contains('?') {
             "&pwd="
         } else {
             "?pwd="
         });
-        share_url.push_str(&new_pwd);
+        share_url.push_str(pwd);
     }
     Ok(share_url)
 }
