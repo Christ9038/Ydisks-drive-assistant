@@ -1053,6 +1053,9 @@ pub async fn xunlei_create_share(
     let share_body = serde_json::json!({
         "file_ids": file_ids,
         "share_to": "copy",
+        // 不带这两项时迅雷按 0 天处理，新分享一创建就已过期；-1 表示永久有效、不限制提取次数。
+        "expiration_days": "-1",
+        "restore_limit": "-1",
         "params": {
             "passcode": new_pwd,
             "WithPassCodeInLink": "true"
