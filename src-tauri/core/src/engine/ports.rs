@@ -31,7 +31,7 @@ pub async fn transfer_account_share(
     let network = load_account_network(state, account_id).await?;
     let provider_key = crate::providers::provider_key(provider);
     let interval = crate::runtime_config::state(state)?
-        .get()?
+        .current()
         .transfer_intervals
         .for_provider(provider_key);
     limiter

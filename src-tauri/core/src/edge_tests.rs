@@ -372,3 +372,25 @@ async fn remaining_lite_branches() {
     server.run(crate::providers::baidu::baidu_get_bdstoken("BDUSS=ttl")).await.unwrap();
     assert_eq!(2, server.requests_to("https://pan.baidu.com/api/gettemplatevariable").len());
 }
+
+/// 不能转成 JSON 的请求体（键不是字符串的 map）：在发请求前就报错。
+fn unserializable() -> std::collections::HashMap<(u8, u8), u8> {
+    std::collections::HashMap::from([((1, 2), 3)])
+}
+
+#[tokio::test]
+async fn request_bodies_that_cannot_become_json_fail_before_sending() {
+    let server = MockServer::start().await;
+    let body = unserializable();
+    let error = server
+        .run(crate::http::client::run_http_json_request("POST", "https://pan.quark.cn/x", &[], Some(&body), "s", 5))
+        .await
+        .unwrap_err();
+    assert_eq!((-5, true), (error.code, error.message.starts_with("序列化请求失败：")));
+    let error = server
+        .run(crate::backend::client::run_backend_json_request_with_timeout("key", "POST", "/api/v1/x", Some(&body), "b", 5))
+        .await
+        .unwrap_err();
+    assert_eq!((-5, true), (error.code, error.message.starts_with("序列化后台请求失败：")));
+    assert!(server.paths().is_empty());
+}

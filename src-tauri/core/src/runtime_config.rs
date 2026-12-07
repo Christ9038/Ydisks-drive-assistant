@@ -62,6 +62,11 @@ impl RuntimeConfigState {
         })
     }
 
+    /// 当前配置。锁中毒（持锁的线程 panic）时照常读取：配置只在写盘成功后整体替换，不会是半成品。
+    pub fn current(&self) -> RuntimeConfig {
+        self.current.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
     pub fn get(&self) -> Result<RuntimeConfig, BackendClientError> {
         self.current
             .read()
@@ -154,6 +159,7 @@ mod tests {
         let path = temp_path("missing");
         let state = RuntimeConfigState::load_or_create(path.clone()).unwrap();
         assert_eq!(state.get().unwrap(), RuntimeConfig::default());
+        assert_eq!(state.current(), RuntimeConfig::default());
         assert!(path.exists());
         let _ = fs::remove_file(path);
     }

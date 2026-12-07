@@ -1022,6 +1022,8 @@ mod tests {
         gate: tokio::sync::Mutex<()>,
         /// 只拦登记原始链接的锁。
         original_gate: tokio::sync::Mutex<()>,
+        /// 只拦归档的锁。
+        archive_gate: tokio::sync::Mutex<()>,
     }
 
     impl EnginePorts for FakePorts {
@@ -1104,6 +1106,7 @@ mod tests {
             _h: History,
         ) -> PortFuture<'_, Result<(), BackendClientError>> {
             Box::pin(async move {
+                let _gate = self.archive_gate.lock().await;
                 if take_failure(&self.archive_failures) {
                     return Err(crate::error::backend_error("db", -7, "磁盘满"));
                 }
@@ -1424,13 +1427,20 @@ mod tests {
     async fn waiting_items_start_once_short_link_quota_is_available() {
         let ports = Arc::new(FakePorts { api_key: true, ..FakePorts::default() });
         let (engine, _) = engine(ports.clone());
+        // 另有一个不等额度的批次：额度恢复时它保持原样。
+        let gate = ports.gate.lock().await;
+        let other = engine.create_batch(draft("", vec![], 1));
         let mut waiting = draft("Y", vec![target("c1")], 2);
         waiting.executable = 0;
         waiting.waiting_quota = 2;
-        engine.create_batch(waiting);
-        assert!(engine.snapshot().batches[0].items.iter().all(|i| i.status == TaskStatus::WaitingQuota));
+        let waiting = engine.create_batch(waiting);
+        let find = |id: &str| engine.snapshot().batches.into_iter().find(|b| b.id == id).unwrap();
+        assert!(find(&waiting.id).items.iter().all(|i| i.status == TaskStatus::WaitingQuota));
+        let before = find(&other.id);
         engine.set_available_short_links(10);
-        assert!(engine.snapshot().batches[0].items.iter().all(|i| i.status != TaskStatus::WaitingQuota));
+        assert!(find(&waiting.id).items.iter().all(|i| i.status != TaskStatus::WaitingQuota));
+        assert_eq!(before, find(&other.id));
+        drop(gate);
         until(&engine, |s| s.batches.is_empty()).await;
         assert_eq!(2, ports.shorts.load(Ordering::SeqCst));
     }
@@ -1546,6 +1556,35 @@ mod tests {
         load_and_start(&engine);
         settle().await;
         engine.stop();
+    }
+
+    #[tokio::test]
+    async fn a_batch_being_archived_is_archived_once_and_its_history_is_not_duplicated() {
+        let ports = Arc::new(FakePorts::default());
+        // 重启前已完成、且历史里已有同一批次（上次归档写了历史，但没来得及删掉批次）。
+        let mut batch = create_batch(&draft("", vec![], 1), &[]);
+        batch.items[0].status = TaskStatus::Done;
+        let history = batch_to_history(&batch, HistoryStatus::Success);
+        *ports.loaded.lock().unwrap() = Some((vec![batch.clone()], vec![history]));
+        let (engine, _) = engine(ports.clone());
+        let gate = ports.archive_gate.lock().await;
+        engine.load().await.unwrap();
+        engine.drive();
+        settle().await;
+        // 归档还卡在半路时再评估一次：不会再起第二个归档。
+        engine.drive();
+        settle().await;
+        drop(gate);
+        until(&engine, |s| s.batches.is_empty()).await;
+        assert_eq!(vec![batch.id.clone()], *ports.archived.lock().unwrap());
+        assert_eq!(1, engine.snapshot().histories.len());
+    }
+
+    #[test]
+    fn logs_for_a_batch_that_is_gone_are_dropped() {
+        let mut inner = Inner::default();
+        push_log(&mut inner, "nope", Tone::Info, "迟到的结果", None);
+        assert!(inner.batches.is_empty() && inner.dirty.is_empty() && !inner.state_changed);
     }
 
     #[tokio::test]

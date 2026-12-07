@@ -262,6 +262,17 @@ async fn baidu_wxlist_failure_falls_back_to_share_list() {
     // share/list 没给 seckey 时，用提取码验证拿到的 randsk（已解码）。
     assert_eq!(Some("rand+sk".to_string()), transfer.param("sekey"));
     assert_eq!(Some("abcDEF".to_string()), server.only(BAIDU_SHARE_LIST).param("shorturl"));
+
+    // share/list 自己给了 seckey：用它，不用验证拿到的。
+    let server = baidu_happy_server().await;
+    server.on("GET", BAIDU_WXLIST, json!({ "errno": 9019 }));
+    server.on(
+        "GET",
+        BAIDU_SHARE_LIST,
+        json!({ "errno": 0, "share_id": "555", "uk": "666", "seckey": "own-key", "list": [{ "fs_id": 11, "server_filename": "合集" }] }),
+    );
+    server.run(transfer_baidu_share("BDUSS=u1", "https://pan.baidu.com/s/1abcDEF?pwd=9x8y", "/", "t")).await.unwrap();
+    assert_eq!(Some("own-key".to_string()), server.only(BAIDU_TRANSFER).param("sekey"));
 }
 
 #[tokio::test]
@@ -429,7 +440,11 @@ async fn baidu_shares_the_transferred_copies_reported_by_the_transfer_api() {
         BAIDU_TRANSFER,
         json!({ "errno": 0, "extra": { "list": [
             { "from": "/合集", "to": "/资源/合集(1)", "to_fs_id": 5001 },
-            { "from": "/说明.txt", "to": "/资源/说明(1).txt", "to_fs_id": "5002" }
+            { "from": "/说明.txt", "to": "/资源/说明(1).txt", "to_fs_id": "5002" },
+            // 无效与重复的 ID 跳过。
+            { "from": "/a", "to_fs_id": 0 },
+            { "from": "/b" },
+            { "from": "/合集", "to_fs_id": "5001" }
         ] } }),
     );
     let result = server.run(transfer_baidu_share("BDUSS=u1", "https://pan.baidu.com/s/1abc", "/资源", "t")).await.unwrap();
@@ -437,6 +452,15 @@ async fn baidu_shares_the_transferred_copies_reported_by_the_transfer_api() {
     assert_eq!(Some(r#"["5001","5002"]"#.to_string()), server.only(BAIDU_PSET).form("fid_list"));
     // 有了准确的 ID 就不再按文件名去目录里找。
     assert!(server.requests_to(BAIDU_LIST).is_empty());
+}
+
+#[tokio::test]
+async fn baidu_name_lookup_skips_entries_without_an_id() {
+    // 转存接口没给 to_fs_id，按文件名在目录里找：同名但没有 ID 的条目跳过。
+    let server = baidu_happy_server().await;
+    server.on("GET", BAIDU_LIST, json!({ "errno": 0, "list": [{ "server_filename": "合集" }, { "fs_id": 902, "server_filename": "说明.txt" }] }));
+    let result = server.run(transfer_baidu_share("BDUSS=u1", "https://pan.baidu.com/s/1abc", "/资源", "t")).await.unwrap();
+    assert_eq!(vec!["902".to_string()], result.saved_fids);
 }
 
 // ———— 列自己网盘的目录：翻页取全、错误不吞掉、bdstoken 复用 ————
@@ -533,7 +557,9 @@ async fn baidu_account_info_uses_the_quota_api_to_confirm_the_login() {
     server.on("GET", "https://pan.baidu.com/api/quota", json!({ "errno": 0, "total": 1 }));
     let result = server.run(provider_account_info(Provider::Baidu, " BDUSS=b; STOKEN=s ")).await.unwrap();
     assert_eq!(("百度小明", "BDUSS=b; STOKEN=s", 2), (result.login_name.as_str(), result.cookie.as_str(), result.cookie_count));
-    // 用户信息拿不到：默认名；容量接口报错：登录态无效。
+    // 用户信息拿不到、或拿到了但没有名字：默认名；容量接口报错：登录态无效。
+    server.on("GET", "https://pan.baidu.com/rest/2.0/xpan/nas", json!({ "errno": 0, "baidu_name": "" }));
+    assert_eq!("百度用户", server.run(provider_account_info(Provider::Baidu, "BDUSS=b")).await.unwrap().login_name);
     server.on("GET", "https://pan.baidu.com/rest/2.0/xpan/nas", json!({ "errno": -6 }));
     assert_eq!("百度用户", server.run(provider_account_info(Provider::Baidu, "BDUSS=b")).await.unwrap().login_name);
     server.on("GET", "https://pan.baidu.com/api/quota", json!({ "errno": -6 }));

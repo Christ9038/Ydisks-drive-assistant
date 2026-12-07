@@ -1244,9 +1244,7 @@ pub(crate) async fn check_xunlei_login_status(
     };
 
     let result = xunlei_account_info(&xunlei_credential_to_storage(&credential)?).await?;
-    if let Ok(mut sessions) = xunlei_login_sessions().lock() {
-        sessions.remove(account_id);
-    }
+    xunlei_login_sessions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(account_id);
 
     Ok(XunleiLoginCheckResult {
         status: "connected".to_string(),

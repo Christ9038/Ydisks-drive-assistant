@@ -100,9 +100,7 @@ pub(crate) fn login_capture_flags() -> &'static Mutex<std::collections::HashSet<
 
 /// 清除指定窗口标签的登录捕获标志。
 pub fn clear_login_capture_flag(label: &str) {
-    if let Ok(mut flags) = login_capture_flags().lock() {
-        flags.remove(label);
-    }
+    login_capture_flags().lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(label);
 }
 
 /// 尝试标记指定窗口开始捕获；返回 `true` 表示首次标记成功，`false` 表示已在进行中。

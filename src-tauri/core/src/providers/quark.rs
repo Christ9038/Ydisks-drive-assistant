@@ -666,6 +666,13 @@ mod tests {
     use crate::error::BackendClientError;
     use std::collections::HashMap;
 
+    #[test]
+    fn quark_request_bodies_that_cannot_become_json_fail_before_sending() {
+        let body: HashMap<(u8, u8), u8> = HashMap::from([((1, 2), 3)]);
+        let error = block_on_test(run_quark_json_request("c=1", "POST", "https://drive-pc.quark.cn/x", Some(&body), "s")).unwrap_err();
+        assert_eq!((-5, true), (error.code, error.message.starts_with("序列化夸克请求失败：")));
+    }
+
     fn block_on_test<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Runtime::new()
             .expect("test tokio runtime should start")

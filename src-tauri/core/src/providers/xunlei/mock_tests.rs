@@ -161,6 +161,11 @@ async fn without_a_trace_only_files_named_like_the_source_are_shared() {
     let create = server.requests_to(SHARE).into_iter().find(|r| r.method == "POST").unwrap().json();
     assert_eq!(json!(["new-a"]), create["file_ids"]);
 
+    // 对照表不是 JSON 对象（格式变了）：同样按文件名找。
+    server.on("GET", TASK, json!({ "phase": "PHASE_TYPE_COMPLETE", "message": "完成", "params": { "trace_file_ids": "[\"new-a\"]" } }));
+    let result = server.run(transfer_xunlei_share(&credential(), "https://pan.xunlei.com/s/VOshare", "xunlei:parent_id:dir-7", "t")).await.unwrap();
+    assert_eq!(vec!["new-a".to_string()], result.saved_fids);
+
     // 目录里一个同名文件都没有：报错，不建分享。
     let server = happy_server().await;
     server.on("GET", SHARE, json!({ "pass_code_token": "pct-1", "files": [{ "id": "src-a", "name": "第1集.mp4" }] }));

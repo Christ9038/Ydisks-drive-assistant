@@ -1123,6 +1123,14 @@ mod tests {
         assert_eq!(all[0].items[0].status, TaskStatus::Pending);
         assert_eq!(all[0].waiting_quota, 0);
         assert_ne!(all[0].status, BatchStatus::WaitingQuota);
+
+        // 正在运行的批次里有一部分条目在等额度：放行这些条目，批次状态不变。
+        let mut running = batch(vec![item(TaskStatus::Transferring), item(TaskStatus::WaitingQuota)]);
+        running.status = BatchStatus::Running;
+        running.short_link_targets = vec![target("a")];
+        let mut all = vec![running];
+        assert!(release_waiting_quota(&mut all, 5));
+        assert_eq!((BatchStatus::Running, TaskStatus::Pending, 0), (all[0].status, all[0].items[1].status, all[0].waiting_quota));
     }
 
     #[test]
