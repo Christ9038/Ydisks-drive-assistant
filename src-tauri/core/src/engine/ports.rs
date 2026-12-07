@@ -12,7 +12,7 @@ use crate::http::network::with_network;
 use crate::providers::transfer_provider_share;
 use crate::rate_limit::TransferRateLimiter;
 use crate::state::CoreState;
-use crate::types::{BackendShortLinkTarget, Provider, ProviderTransferResult};
+use crate::types::{BackendShortLinkTarget, ProviderTransferResult};
 
 use super::model::*;
 use super::{EnginePorts, PortFuture, TransferOutcome};
@@ -29,12 +29,7 @@ pub async fn transfer_account_share(
 ) -> Result<ProviderTransferResult, BackendClientError> {
     let (provider, credential) = load_account_credential(state, account_id.clone()).await?;
     let network = load_account_network(state, account_id).await?;
-    let provider_key = match provider {
-        Provider::Quark => "quark",
-        Provider::Baidu => "baidu",
-        Provider::Xunlei => "xunlei",
-        Provider::Unknown => "unknown",
-    };
+    let provider_key = crate::providers::provider_key(provider);
     let interval = crate::runtime_config::state(state)?
         .get()?
         .transfer_intervals
@@ -108,10 +103,10 @@ pub fn batch_to_row(batch: &Batch) -> BatchRow {
         progress: batch.progress,
         current_step: batch.current_step.clone(),
         local_engine: batch.local_engine,
-        items_json: serde_json::to_string(&batch.items).unwrap_or_else(|_| "[]".into()),
-        logs_json: serde_json::to_string(&batch.logs).unwrap_or_else(|_| "[]".into()),
+        items_json: serde_json::to_string(&batch.items).unwrap_or_default(),
+        logs_json: serde_json::to_string(&batch.logs).unwrap_or_default(),
         short_link_targets_json: serde_json::to_string(&batch.short_link_targets)
-            .unwrap_or_else(|_| "[]".into()),
+            .unwrap_or_default(),
         created_at: batch.created_at.clone(),
         updated_at: batch.updated_at.clone(),
     }
@@ -157,9 +152,9 @@ pub fn history_to_row(history: &History) -> HistoryRow {
         total: history.total,
         completed: history.completed,
         failed: history.failed,
-        items_json: serde_json::to_string(&history.items).unwrap_or_else(|_| "[]".into()),
+        items_json: serde_json::to_string(&history.items).unwrap_or_default(),
         logs_json: serde_json::to_string(&history.logs.clone().unwrap_or_default())
-            .unwrap_or_else(|_| "[]".into()),
+            .unwrap_or_default(),
     }
 }
 
@@ -383,6 +378,8 @@ mod tests {
             backend_auth(&ok).await.unwrap(),
             OwnedAuth::Bearer("tok".into())
         );
+        // 其余状态照常委托给内部的 Core。
+        assert!(ok.db_state().is_some() && ok.runtime_config_state().is_some());
         let failing = WithSession {
             core,
             source: Arc::new(Fixed(Err(backend_error(

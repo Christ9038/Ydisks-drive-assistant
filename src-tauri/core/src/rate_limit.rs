@@ -37,11 +37,8 @@ impl TransferRateLimiter {
             start.saturating_duration_since(now)
         };
         if !wait.is_zero() {
-            tracing::info!(
-                provider,
-                wait_ms = wait.as_millis(),
-                "转存请求等待平台限流时隙"
-            );
+            let wait_ms = wait.as_millis();
+            tracing::info!(provider, wait_ms, "转存请求等待平台限流时隙");
             tokio::time::sleep(wait).await;
         }
     }

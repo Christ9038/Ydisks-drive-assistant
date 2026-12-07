@@ -22,16 +22,6 @@ impl ProviderTag {
     /// 参与平台串行调度的全部平台。
     pub const ALL: [ProviderTag; 3] = [ProviderTag::Quark, ProviderTag::Baidu, ProviderTag::Xunlei];
 
-    /// 限流与配置使用的平台键。
-    pub fn key(&self) -> &'static str {
-        match self {
-            ProviderTag::Quark => "quark",
-            ProviderTag::Baidu => "baidu",
-            ProviderTag::Xunlei => "xunlei",
-            ProviderTag::Unknown => "unknown",
-        }
-    }
-
     /// 界面展示用的中文名。
     pub fn label(&self) -> &'static str {
         match self {

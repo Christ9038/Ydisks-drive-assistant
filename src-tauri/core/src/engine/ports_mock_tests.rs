@@ -1,0 +1,156 @@
+//! 引擎端口生产实现（[`StatePorts`]）的模拟测试：真实的 SQLite 状态 + 网盘 / 后台模拟服务，
+//! 覆盖转存（读凭证、限速、按账号出口执行）、后台登记、账号标记与批次持久化。
+
+use pretty_assertions::assert_eq;
+use serde_json::json;
+
+use super::model::*;
+use super::ports::*;
+use super::{EnginePorts, reducer};
+use crate::db::models::AccountRow;
+use crate::db::{account_repo, settings_repo, with_connection};
+use crate::http::mock::MockServer;
+use crate::rate_limit::TransferRateLimiter;
+use crate::state::Core;
+
+const QUARK_TOKEN: &str = "https://drive-h.quark.cn/1/clouddrive/share/sharepage/token";
+const ORIGINALS: &str = "https://console.mock/api/v1/assets/accounts/y1/original-links";
+const LINKS: &str = "https://console.mock/api/v1/assets/links";
+
+fn core() -> Core {
+    let dir = std::env::temp_dir().join(format!("ydisks-ports-{}", uuid::Uuid::now_v7()));
+    Core::open(&dir.join("data"), &dir.join("config")).unwrap()
+}
+
+/// 带一个已登录夸克账号（q1）的状态。
+async fn core_with_account() -> Core {
+    let core = core();
+    with_connection(&core, "db", |conn| {
+        account_repo::upsert_account(
+            conn,
+            &AccountRow {
+                id: "q1".into(),
+                provider: "quark".into(),
+                display_name: "夸克一号".into(),
+                status: "connected".into(),
+                login_name: "u".into(),
+                purpose: String::new(),
+                last_checked: "-".into(),
+                pending_reason: None,
+                credential: None,
+            },
+        )?;
+        account_repo::update_account_credential(conn, "q1", "__pus=q")
+    })
+    .await
+    .unwrap();
+    core
+}
+
+fn quark_ok(data: serde_json::Value) -> serde_json::Value {
+    json!({ "status": 200, "code": 0, "data": data })
+}
+
+fn draft() -> BatchDraft {
+    serde_json::from_value(json!({
+        "provider": "quark", "providerAccountId": "q1", "providerAccountName": "夸克一号",
+        "ydisksAccountId": "y1", "ydisksAccountName": "后台", "targetFolderRef": "0",
+        "shortLinkTargets": [], "executable": 1, "waitingQuota": 0,
+        "resources": [{ "id": "r1", "provider": "quark", "sourceUrl": "https://pan.quark.cn/s/abc", "title": "剧集" }]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn transfer_reads_the_account_and_runs_the_platform_flow() {
+    let core = core_with_account().await;
+    let ports = StatePorts::new(core.clone(), TransferRateLimiter::default());
+    let server = MockServer::start().await;
+    server
+        .on("POST", QUARK_TOKEN, quark_ok(json!({ "stoken": "st" })))
+        .on("GET", "https://drive-h.quark.cn/1/clouddrive/share/sharepage/detail", json!({ "status": 200, "data": { "list": [{ "fid": "f", "share_fid_token": "t" }] }, "metadata": { "_total": 1 } }))
+        .on("POST", "https://drive.quark.cn/1/clouddrive/share/sharepage/save", quark_ok(json!({ "task_id": "s" })))
+        .on_seq("GET", "https://drive-pc.quark.cn/1/clouddrive/task", vec![quark_ok(json!({ "status": 2, "save_as": { "save_as_top_fids": ["n"] } })), quark_ok(json!({ "status": 2, "share_id": "sh" }))])
+        .on("POST", "https://drive-pc.quark.cn/1/clouddrive/share", quark_ok(json!({ "task_id": "t2" })))
+        .on("POST", "https://drive-pc.quark.cn/1/clouddrive/share/password", quark_ok(json!({ "share_url": "https://pan.quark.cn/s/new" })));
+    let outcome = server.run(ports.transfer("q1".into(), "https://pan.quark.cn/s/abc".into(), "0".into(), "剧集".into())).await.unwrap();
+    assert_eq!(("https://pan.quark.cn/s/new", vec!["n".to_string()]), (outcome.share_url.as_str(), outcome.saved_fids));
+    // 账号的 Cookie 带到了网盘请求上。
+    assert_eq!(Some("__pus=q"), server.only(QUARK_TOKEN).header("cookie"));
+
+    // 平台报错：原样返回。
+    server.on("POST", QUARK_TOKEN, json!({ "status": 404, "code": 41006, "message": "分享不存在" }));
+    let error = server.run(ports.transfer("q1".into(), "https://pan.quark.cn/s/abc".into(), "0".into(), "t".into())).await.unwrap_err();
+    assert_eq!("分享不存在", error.message);
+    // 账号不存在：不发请求。
+    let before = server.requests().len();
+    assert!(server.run(ports.transfer("nope".into(), "https://pan.quark.cn/s/abc".into(), "0".into(), "t".into())).await.is_err());
+    assert_eq!(before, server.requests().len());
+}
+
+#[tokio::test]
+async fn backend_registration_uses_the_api_key_and_maps_results() {
+    let core = core();
+    let ports = StatePorts::new(core.clone(), TransferRateLimiter::default());
+    let server = MockServer::start().await;
+    // 没配置 API Key：不登记后台。
+    assert!(!server.run(ports.api_key_configured()).await);
+    assert_eq!(401, server.run(ports.create_original_link("y1".into(), "t".into(), "u".into())).await.unwrap_err().code);
+    with_connection(&core, "settings", |conn| settings_repo::save_api_key(conn, "sk-1")).await.unwrap();
+    assert!(server.run(ports.api_key_configured()).await);
+
+    server.on("POST", ORIGINALS, json!({ "code": 0, "message": "ok", "data": { "id": "o-1" } }));
+    server.on("POST", LINKS, json!({ "code": 0, "message": "ok", "data": { "short_url": "https://t.example/r/1" } }));
+    let id = server.run(ports.create_original_link("y1".into(), "剧集".into(), "https://pan.quark.cn/s/new".into())).await.unwrap();
+    assert_eq!("o-1", id);
+    assert_eq!(Some("sk-1"), server.only(ORIGINALS).header("x-api-key"));
+    let target: ShortLinkTarget = serde_json::from_value(json!({
+        "id": "t1", "channelId": "c1", "channelName": "抖音", "domain": "t.example", "ydisksAccountId": "y1", "ydisksAccountName": "后台", "enabled": true
+    }))
+    .unwrap();
+    let link = server.run(ports.create_short_link("剧集".into(), "o-1".into(), target)).await.unwrap();
+    assert_eq!((Some("c1".to_string()), "抖音", "t.example", "https://t.example/r/1"), (link.channel_id, link.channel_name.as_str(), link.domain.as_str(), link.short_url.as_str()));
+    let body = server.only(LINKS).json();
+    assert_eq!((json!("o-1"), json!("y1"), json!("t.example")), (body["original_link_id"].clone(), body["account_id"].clone(), body["short_domain"].clone()));
+
+    // 额度不足：后台错误码原样带回。
+    server.on("POST", LINKS, json!({ "code": 1101, "message": "额度不足", "data": {} }));
+    let target: ShortLinkTarget = serde_json::from_value(json!({ "id": "t", "channelId": "c", "channelName": "n", "domain": "d", "ydisksAccountId": "y1", "ydisksAccountName": "", "enabled": true })).unwrap();
+    assert_eq!(1101, server.run(ports.create_short_link("t".into(), "o".into(), target)).await.unwrap_err().code);
+}
+
+#[tokio::test]
+async fn batches_and_history_round_trip_through_sqlite() {
+    let core = core_with_account().await;
+    let ports = StatePorts::new(core.clone(), TransferRateLimiter::default());
+    let batch = reducer::create_batch(&draft(), &[]);
+    ports.save_batch(batch.clone()).await.unwrap();
+    let (batches, history) = ports.load().await.unwrap();
+    assert_eq!((1, 0), (batches.len(), history.len()));
+    // 保存时更新时间改成实际时间，其余字段原样读回。
+    assert_eq!(Batch { updated_at: batches[0].updated_at.clone(), ..batch.clone() }, batches[0]);
+
+    let done = reducer::batch_to_history(&batch, HistoryStatus::Success);
+    ports.archive(batch.id.clone(), done.clone()).await.unwrap();
+    let (batches, history) = ports.load().await.unwrap();
+    assert_eq!((0, 1), (batches.len(), history.len()));
+    assert_eq!((done.id.clone(), done.total), (history[0].id.clone(), history[0].total));
+
+    // 无法识别的状态 / 平台：读的时候跳过；损坏的 JSON 列按空处理。
+    let mut row = batch_to_row(&batch);
+    row.status = "weird".into();
+    assert!(batch_from_row(&row).is_none());
+    let mut row = batch_to_row(&batch);
+    row.items_json = "{bad".into();
+    assert!(batch_from_row(&row).unwrap().items.is_empty());
+    let mut history_row = history_to_row(&done);
+    history_row.status = "weird".into();
+    assert!(history_from_row(&history_row).is_none());
+
+    // 登录态失效：账号标记为需要人工处理。
+    ports.mark_account_attention("q1".into(), "Cookie 已失效".into()).await;
+    let account = with_connection(&core, "db", |conn| account_repo::find_account(conn, "q1")).await.unwrap().unwrap();
+    assert_eq!(Some("Cookie 已失效".to_string()), account.pending_reason);
+    // 账号不存在时只记日志，不报错。
+    ports.mark_account_attention("nope".into(), "x".into()).await;
+}

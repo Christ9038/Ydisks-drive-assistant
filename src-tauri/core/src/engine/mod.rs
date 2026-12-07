@@ -270,7 +270,7 @@ impl BatchEngine {
         // 锁内只做内存计算，不会 panic；即便毒化也继续使用其中数据。
         self.inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// 从持久化存储恢复批次与历史（启动时调用一次）。
@@ -494,11 +494,8 @@ impl BatchEngine {
         let mut completions = Vec::new();
         {
             let mut inner = self.lock();
-            let ids: Vec<String> = inner.batches.iter().map(|b| b.id.clone()).collect();
-            for id in ids {
-                let Some(batch) = inner.batches.iter().find(|b| b.id == id).cloned() else {
-                    continue;
-                };
+            let snapshot = inner.batches.clone();
+            for batch in snapshot {
                 if batch.local_engine && batch.status == BatchStatus::Running {
                     if let Some(item) = find_item_to_transfer(&batch).cloned() {
                         let key = format!("transfer:{}:{}", batch.id, item.id);
@@ -656,7 +653,8 @@ impl BatchEngine {
                 }
                 let configured = self.ports.api_key_configured().await;
                 let mut inner = self.lock();
-                if inner.batches.iter().any(|b| b.id == batch_id) {
+                // 批次已被取消或归档时丢弃结果。
+                if let Some(batch) = inner.batches.iter().find(|b| b.id == batch_id).cloned() {
                     push_log(
                         &mut inner,
                         &batch_id,
@@ -664,8 +662,7 @@ impl BatchEngine {
                         format!("转存完成：{}", outcome.share_url),
                         Some(&item.title),
                     );
-                    let batch = inner.batches.iter().find(|b| b.id == batch_id).cloned();
-                    if let Some(batch) = batch {
+                    {
                         if configured && batch.ydisks_account_id.trim().is_empty() {
                             push_log(
                                 &mut inner,
@@ -749,9 +746,7 @@ impl BatchEngine {
                 .create_original_link(
                     ydisks_account_id,
                     item.title.clone(),
-                    item.share_url
-                        .clone()
-                        .unwrap_or_else(|| item.source_url.clone()),
+                    item.share_url.clone().unwrap_or(item.source_url.clone()),
                 )
                 .await
                 .map(LinkOutcome::Original)
@@ -984,9 +979,8 @@ fn apply_item(
     item_id: &str,
     updater: impl FnOnce(QueueItem) -> QueueItem,
 ) {
-    let Some(index) = inner.batches.iter().position(|b| b.id == batch_id) else {
-        return;
-    };
+    // 调用方都已确认批次还在。
+    let index = inner.batches.iter().position(|b| b.id == batch_id).expect("调用方已确认批次存在");
     let updated = reduce_queue_item_update(&inner.batches[index], item_id, updater);
     inner.batches[index] = updated;
     let batches = std::mem::take(&mut inner.batches);
@@ -994,6 +988,9 @@ fn apply_item(
     inner.dirty.insert(batch_id.to_string());
     inner.state_changed = true;
 }
+
+#[cfg(test)]
+mod ports_mock_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1011,6 +1008,20 @@ mod tests {
         saved: Mutex<Vec<String>>,
         archived: Mutex<Vec<String>>,
         attention: Mutex<Vec<String>>,
+        /// 登记原始链接时报这个错。
+        original_error: Option<&'static str>,
+        /// 接下来这么多次归档失败。
+        archive_failures: AtomicUsize,
+        /// 接下来这么多次保存失败。
+        save_failures: AtomicUsize,
+        /// 启动时读到的已保存数据。
+        loaded: Mutex<Option<(Vec<Batch>, Vec<History>)>>,
+        /// 读取已保存数据时报错。
+        load_error: bool,
+        /// 转存、登记、建短链都要先拿到这把锁：测试持锁即可让网盘 / 后台请求停在半路。
+        gate: tokio::sync::Mutex<()>,
+        /// 只拦登记原始链接的锁。
+        original_gate: tokio::sync::Mutex<()>,
     }
 
     impl EnginePorts for FakePorts {
@@ -1022,6 +1033,7 @@ mod tests {
             _t: String,
         ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
             Box::pin(async move {
+                let _gate = self.gate.lock().await;
                 self.transfers.fetch_add(1, Ordering::SeqCst);
                 match self.transfer_error {
                     Some(message) => Err(crate::error::backend_error("transfer", 500, message)),
@@ -1042,8 +1054,12 @@ mod tests {
             _s: String,
         ) -> PortFuture<'_, Result<String, BackendClientError>> {
             Box::pin(async move {
+                let _gate = self.original_gate.lock().await;
                 self.originals.fetch_add(1, Ordering::SeqCst);
-                Ok("L1".into())
+                match self.original_error {
+                    Some(message) => Err(crate::error::backend_error("backend", 500, message)),
+                    None => Ok("L1".into()),
+                }
             })
         }
         fn create_short_link(
@@ -1066,10 +1082,18 @@ mod tests {
             Box::pin(async move { self.attention.lock().unwrap().push(id) })
         }
         fn load(&self) -> PortFuture<'_, Result<(Vec<Batch>, Vec<History>), BackendClientError>> {
-            Box::pin(async move { Ok((vec![], vec![])) })
+            Box::pin(async move {
+                if self.load_error {
+                    return Err(crate::error::backend_error("db", -7, "读取失败"));
+                }
+                Ok(self.loaded.lock().unwrap().take().unwrap_or_default())
+            })
         }
         fn save_batch(&self, batch: Batch) -> PortFuture<'_, Result<(), BackendClientError>> {
             Box::pin(async move {
+                if take_failure(&self.save_failures) {
+                    return Err(crate::error::backend_error("db", -7, "磁盘满"));
+                }
                 self.saved.lock().unwrap().push(batch.id);
                 Ok(())
             })
@@ -1080,10 +1104,22 @@ mod tests {
             _h: History,
         ) -> PortFuture<'_, Result<(), BackendClientError>> {
             Box::pin(async move {
+                if take_failure(&self.archive_failures) {
+                    return Err(crate::error::backend_error("db", -7, "磁盘满"));
+                }
                 self.archived.lock().unwrap().push(id);
                 Ok(())
             })
         }
+    }
+
+    /// 还有剩余的失败次数时消耗一次并返回 true。
+    fn take_failure(counter: &AtomicUsize) -> bool {
+        if counter.load(Ordering::SeqCst) == 0 {
+            return false;
+        }
+        counter.fetch_sub(1, Ordering::SeqCst);
+        true
     }
 
     fn target(id: &str) -> ShortLinkTarget {
@@ -1136,11 +1172,11 @@ mod tests {
         for _ in 0..200 {
             engine.tick().await;
             if done(&engine.snapshot()) {
-                return;
+                break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("引擎未在预期时间内到达目标状态：{:?}", engine.snapshot());
+        assert!(done(&engine.snapshot()), "引擎未在预期时间内到达目标状态：{:?}", engine.snapshot());
     }
 
     #[tokio::test]
@@ -1337,5 +1373,193 @@ mod tests {
         assert_eq!(ports.transfers.load(Ordering::SeqCst), 0);
         engine.continue_batch(&batch.id);
         until(&engine, |s| s.histories.len() == 1).await;
+    }
+
+    #[tokio::test]
+    async fn saved_batches_are_restored_and_the_tick_loop_runs_until_stopped() {
+        // 上次关闭时还有一个没跑完的批次与一条历史：启动后恢复并继续执行到归档。
+        let ports = Arc::new(FakePorts::default());
+        let pending = create_batch(&draft("", vec![], 1), &[]);
+        let old = batch_to_history(&pending, HistoryStatus::Failed);
+        *ports.loaded.lock().unwrap() = Some((vec![pending.clone()], vec![History { id: "old".into(), ..old }]));
+        let events = Arc::new(RecordingEvents::default());
+        let engine = BatchEngine::new(ports.clone(), events.clone(), EngineConfig { tick: Duration::from_millis(5) });
+        load_and_start(&engine);
+        for _ in 0..400 {
+            if engine.snapshot().batches.is_empty() && engine.snapshot().histories.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let snapshot = engine.snapshot();
+        assert_eq!((0, 2), (snapshot.batches.len(), snapshot.histories.len()), "{snapshot:?}");
+        assert_eq!(1, ports.transfers.load(Ordering::SeqCst));
+        engine.stop();
+        // 停止后节拍循环退出，不再推进新批次。
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        engine.create_batch(draft("", vec![], 1));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(1, ports.transfers.load(Ordering::SeqCst));
+        // 已经有数据时再次读取不会覆盖内存里的状态。
+        *ports.loaded.lock().unwrap() = Some((vec![], vec![]));
+        engine.load().await.unwrap();
+        assert_eq!(1, engine.snapshot().batches.len());
+    }
+
+    #[tokio::test]
+    async fn failed_items_can_be_retried_one_by_one() {
+        let ports = Arc::new(FakePorts { transfer_error: Some("网盘空间不足"), ..FakePorts::default() });
+        let (engine, _) = engine(ports.clone());
+        let batch = engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| s.batches.first().is_some_and(|b| b.items[0].status == TaskStatus::WaitingRetry)).await;
+        let item_id = engine.snapshot().batches[0].items[0].id.clone();
+        engine.retry_item(&batch.id, &item_id);
+        assert_eq!(TaskStatus::Pending, engine.snapshot().batches[0].items[0].status);
+        // 批次不存在时什么也不做。
+        engine.retry_item("nope", &item_id);
+        engine.continue_batch("nope");
+    }
+
+    #[tokio::test]
+    async fn waiting_items_start_once_short_link_quota_is_available() {
+        let ports = Arc::new(FakePorts { api_key: true, ..FakePorts::default() });
+        let (engine, _) = engine(ports.clone());
+        let mut waiting = draft("Y", vec![target("c1")], 2);
+        waiting.executable = 0;
+        waiting.waiting_quota = 2;
+        engine.create_batch(waiting);
+        assert!(engine.snapshot().batches[0].items.iter().all(|i| i.status == TaskStatus::WaitingQuota));
+        engine.set_available_short_links(10);
+        assert!(engine.snapshot().batches[0].items.iter().all(|i| i.status != TaskStatus::WaitingQuota));
+        until(&engine, |s| s.batches.is_empty()).await;
+        assert_eq!(2, ports.shorts.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn backend_registration_failures_wait_for_a_retry() {
+        let ports = Arc::new(FakePorts { api_key: true, original_error: Some("后台维护中"), ..FakePorts::default() });
+        let (engine, _) = engine(ports.clone());
+        engine.create_batch(draft("Y", vec![target("c1")], 1));
+        until(&engine, |s| s.batches.first().is_some_and(|b| b.items[0].status == TaskStatus::WaitingRetry)).await;
+        let batch = &engine.snapshot().batches[0];
+        assert!(batch.items[0].error.clone().unwrap_or_default().contains("后台维护中"), "{:?}", batch.items[0].error);
+        assert!(batch.logs.iter().any(|l| l.message.starts_with("后台创建失败：")));
+    }
+
+    #[tokio::test]
+    async fn without_a_bound_backend_account_registration_is_skipped() {
+        // 已连接 Ydisks，但批次没选后台账号：只转存，记一条提示。
+        let ports = Arc::new(FakePorts { api_key: true, ..FakePorts::default() });
+        let (engine, _) = engine(ports.clone());
+        engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| s.batches.is_empty()).await;
+        assert_eq!(0, ports.originals.load(Ordering::SeqCst));
+        assert!(engine.snapshot().histories[0].logs.clone().unwrap_or_default().iter().any(|l| l.message.contains("未绑定后台账号")));
+    }
+
+    #[tokio::test]
+    async fn unknown_platforms_fail_without_calling_the_drive() {
+        let ports = Arc::new(FakePorts::default());
+        let (engine, _) = engine(ports.clone());
+        let mut unknown = draft("", vec![], 1);
+        unknown.provider = ProviderTag::Unknown;
+        unknown.resources[0].provider = ProviderTag::Unknown;
+        engine.create_batch(unknown);
+        until(&engine, |s| s.batches.first().is_some_and(|b| b.items[0].status == TaskStatus::WaitingRetry)).await;
+        assert_eq!(0, ports.transfers.load(Ordering::SeqCst));
+        assert!(engine.snapshot().batches[0].items[0].error.clone().unwrap_or_default().contains("无法识别网盘平台"));
+    }
+
+    #[tokio::test]
+    async fn archive_and_save_failures_are_retried() {
+        let ports = Arc::new(FakePorts::default());
+        ports.archive_failures.store(1, Ordering::SeqCst);
+        ports.save_failures.store(1, Ordering::SeqCst);
+        let (engine, events) = engine(ports.clone());
+        engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
+        // 第一次归档失败：提示用户并自动重试，最终归档成功。
+        assert_eq!(1, ports.archived.lock().unwrap().len());
+        assert!(events.count(EVENT_ERROR) >= 1);
+        assert_eq!(0, ports.save_failures.load(Ordering::SeqCst));
+    }
+
+    /// 等后台任务跑一会儿（让被派生的转存 / 建链任务走到锁那里）。
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    #[tokio::test]
+    async fn results_for_cancelled_batches_are_dropped() {
+        // 转存成功 / 失败时批次已被取消：结果丢弃，不报错。
+        for error in [None, Some("网盘出错")] {
+            let ports = Arc::new(FakePorts { transfer_error: error, ..FakePorts::default() });
+            let (engine, _) = engine(ports.clone());
+            let gate = ports.gate.lock().await;
+            let batch = engine.create_batch(draft("", vec![], 1));
+            engine.tick().await;
+            engine.tick().await; // 已在进行中的不会重复派发
+            settle().await;
+            engine.cancel_batch(&batch.id).await.unwrap();
+            drop(gate);
+            settle().await;
+            assert_eq!((0, 1), (engine.snapshot().batches.len(), ports.transfers.load(Ordering::SeqCst)));
+        }
+        // 登记后台成功 / 失败时批次已被取消。
+        for error in [None, Some("后台出错")] {
+            let ports = Arc::new(FakePorts { api_key: true, original_error: error, ..FakePorts::default() });
+            let (engine, _) = engine(ports.clone());
+            let gate = ports.original_gate.lock().await;
+            let batch = engine.create_batch(draft("Y", vec![target("c1")], 1));
+            until(&engine, |s| s.batches.first().is_some_and(|b| b.items[0].status == TaskStatus::CreatingOriginal)).await;
+            engine.tick().await;
+            engine.tick().await;
+            settle().await;
+            engine.cancel_batch(&batch.id).await.unwrap();
+            drop(gate);
+            settle().await;
+            assert_eq!(1, ports.originals.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn restored_items_whose_links_are_all_done_finish_cleanly() {
+        // 上次退出时短链都建好了、状态还没来得及更新：恢复后直接完成，不重复建链。
+        for targets in [vec![], vec![target("c1")]] {
+            let ports = Arc::new(FakePorts { api_key: true, ..FakePorts::default() });
+            let mut batch = create_batch(&draft("Y", targets.clone(), 1), &[]);
+            batch.status = BatchStatus::Running;
+            let item = &mut batch.items[0];
+            item.status = TaskStatus::CreatingShortlink;
+            item.share_url = Some("https://pan.quark.cn/s/mine".into());
+            item.original_link_id = Some("L1".into());
+            item.short_links = Some(targets.iter().map(|t| ShortLinkResult { channel_id: Some(t.channel_id.clone()), channel_name: t.channel_name.clone(), domain: t.domain.clone(), short_url: "u".into() }).collect());
+            *ports.loaded.lock().unwrap() = Some((vec![batch], vec![]));
+            let (engine, _) = engine(ports.clone());
+            engine.load().await.unwrap();
+            until(&engine, |s| s.batches.is_empty()).await;
+            assert_eq!((0, 0), (ports.originals.load(Ordering::SeqCst), ports.shorts.load(Ordering::SeqCst)));
+        }
+        // 读取已保存数据失败：只记日志，引擎照常启动。
+        let ports = Arc::new(FakePorts { load_error: true, ..FakePorts::default() });
+        let (engine, _) = engine(ports);
+        load_and_start(&engine);
+        settle().await;
+        engine.stop();
+    }
+
+    #[tokio::test]
+    async fn continuing_one_batch_leaves_the_others_alone() {
+        let ports = Arc::new(FakePorts::default());
+        let (engine, _) = engine(ports.clone());
+        let gate = ports.gate.lock().await;
+        let first = engine.create_batch(draft("", vec![], 1));
+        let second = engine.create_batch(draft("", vec![], 1));
+        engine.pause_batch(&second.id);
+        engine.continue_batch(&second.id);
+        let snapshot = engine.snapshot();
+        let other = snapshot.batches.iter().find(|b| b.id == first.id).unwrap();
+        assert_eq!(BatchStatus::Running, other.status);
+        drop(gate);
     }
 }

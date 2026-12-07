@@ -66,7 +66,7 @@ impl RuntimeConfigState {
         self.current
             .read()
             .map(|value| value.clone())
-            .map_err(|_| backend_error("config", -7, "运行配置锁定失败"))
+            .map_err(crate::error::fail_plain("config", -7, "运行配置锁定失败"))
     }
 
     /// 先原子写盘，再更新内存；写盘失败时运行中的配置保持不变。
@@ -77,7 +77,7 @@ impl RuntimeConfigState {
         let _save_guard = self
             .save_lock
             .lock()
-            .map_err(|_| backend_error("config", -7, "运行配置保存锁定失败"))?;
+            .map_err(crate::error::fail_plain("config", -7, "运行配置保存锁定失败"))?;
         let mut next = self.get()?;
         update(&mut next);
         next = next.normalized();
@@ -86,37 +86,37 @@ impl RuntimeConfigState {
         *self
             .current
             .write()
-            .map_err(|_| backend_error("config", -7, "运行配置锁定失败"))? = reloaded.clone();
+            .map_err(crate::error::fail_plain("config", -7, "运行配置锁定失败"))? = reloaded.clone();
         Ok(reloaded)
     }
 }
 
 fn read_config(path: &Path) -> Result<RuntimeConfig, BackendClientError> {
     let json = fs::read_to_string(path)
-        .map_err(|e| backend_error("config", -7, format!("读取运行配置失败：{e}")))?;
+        .map_err(crate::error::fail_with("config", -7, "读取运行配置失败："))?;
     serde_json::from_str::<RuntimeConfig>(&json)
         .map(RuntimeConfig::normalized)
-        .map_err(|e| backend_error("config", -2, format!("运行配置格式无效：{e}")))
+        .map_err(crate::error::fail_with("config", -2, "运行配置格式无效："))
 }
 
 fn write_config_atomic(path: &Path, config: &RuntimeConfig) -> Result<(), BackendClientError> {
     let parent = path
         .parent()
-        .ok_or_else(|| backend_error("config", -7, "运行配置路径无父目录"))?;
+        .ok_or(backend_error("config", -7, "运行配置路径无父目录"))?;
     fs::create_dir_all(parent)
-        .map_err(|e| backend_error("config", -7, format!("创建配置目录失败：{e}")))?;
+        .map_err(crate::error::fail_with("config", -7, "创建配置目录失败："))?;
     let temp = parent.join(format!(".{CONFIG_FILE_NAME}.{}.tmp", uuid::Uuid::now_v7()));
     let json = serde_json::to_string_pretty(config)
-        .map_err(|e| backend_error("config", -2, format!("序列化运行配置失败：{e}")))?;
+        .map_err(crate::error::fail_with("config", -2, "序列化运行配置失败："))?;
     fs::write(&temp, format!("{json}\n"))
-        .map_err(|e| backend_error("config", -7, format!("写入临时配置失败：{e}")))?;
+        .map_err(crate::error::fail_with("config", -7, "写入临时配置失败："))?;
     fs::rename(&temp, path)
-        .map_err(|e| backend_error("config", -7, format!("替换运行配置失败：{e}")))?;
+        .map_err(crate::error::fail_with("config", -7, "替换运行配置失败："))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| backend_error("config", -7, format!("限制配置文件权限失败：{e}")))?;
+            .map_err(crate::error::fail_with("config", -7, "限制配置文件权限失败："))?;
     }
     Ok(())
 }
@@ -127,7 +127,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), BackendClientError> {
     let dir = app
         .path()
         .app_config_dir()
-        .map_err(|e| backend_error("config", -7, format!("获取配置目录失败：{e}")))?;
+        .map_err(crate::error::fail_with("config", -7, "获取配置目录失败："))?;
     let state = RuntimeConfigState::load_or_create(dir.join(CONFIG_FILE_NAME))?;
     app.manage(state);
     Ok(())
@@ -135,7 +135,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), BackendClientError> {
 
 pub fn state(app: &impl crate::state::CoreState) -> Result<RuntimeConfigState, BackendClientError> {
     app.runtime_config_state()
-        .ok_or_else(|| backend_error("config", -7, "运行配置未初始化"))
+        .ok_or(backend_error("config", -7, "运行配置未初始化"))
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::{as_string, json_error_message, url_with_params};
-use crate::providers::baidu::{baidu_get_bdstoken, baidu_list_files};
-use crate::providers::quark::{quark_get, quark_params};
+use crate::providers::baidu::{baidu_get_bdstoken, baidu_list_all_files};
+use crate::providers::quark::quark_list_all;
 use crate::providers::xunlei::{
     normalize_xunlei_credential, xunlei_json_get, xunlei_validate_drive_access, XunleiCredential,
 };
@@ -15,27 +15,15 @@ use crate::providers::{
 };
 use crate::types::ProviderFolderItem;
 
-/// 列出夸克指定目录下的子文件夹，仅返回 `dir=true` 的条目，单页最多 500 条。
+/// 列出夸克指定目录下的子文件夹，仅返回 `dir=true` 的条目（自动翻页）。
 pub async fn list_quark_folders(
     cookie: &str,
     folder_ref: &str,
 ) -> Result<Vec<ProviderFolderItem>, BackendClientError> {
     let parent_fid = normalize_quark_folder_ref(folder_ref);
-    let mut params = quark_params();
-    params.extend([
-        ("pdir_fid", parent_fid.clone()),
-        ("_page", "1".to_string()),
-        ("_size", "500".to_string()),
-        ("_fetch_total", "1".to_string()),
-        ("_sort", "file_type:asc,updated_at:desc".to_string()),
-    ]);
-    let url = url_with_params("https://drive-pc.quark.cn/1/clouddrive/file/sort", &params);
-    let data = quark_get(cookie, &url, "quark_folders").await?;
-    let folders = data
-        .get("list")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let items = quark_list_all(cookie, &parent_fid, "quark_folders").await?;
+    let folders = items
+        .iter()
         .filter(|item| item.get("dir").and_then(Value::as_bool).unwrap_or_default())
         .filter_map(|item| {
             let fid = as_string(item.get("fid"));
@@ -65,7 +53,7 @@ pub async fn list_baidu_folders(
     }
     let path = normalize_baidu_folder_ref(folder_ref);
     let bdstoken = baidu_get_bdstoken(cookie).await?;
-    let folders = baidu_list_files(cookie, &path, &bdstoken)
+    let folders = baidu_list_all_files(cookie, &path, &bdstoken)
         .await?
         .into_iter()
         .filter(|item| {

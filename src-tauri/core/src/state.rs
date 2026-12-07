@@ -130,7 +130,7 @@ mod tests {
         let core = Core::open(&root.join("data"), &root.join("config")).unwrap();
         let version: u32 = crate::db::with_connection(&core, "db", |conn| {
             conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|e| crate::error::backend_error("db", -7, e.to_string()))
+                .map_err(crate::error::fail_with("db", -7, ""))
         })
         .await
         .unwrap();

@@ -3,7 +3,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{backend_error, BackendClientError};
+use crate::error::BackendClientError;
 
 pub const DEFAULT_TRANSFER_INTERVAL_SECONDS: u64 = 4;
 pub const MINIMUM_TRANSFER_INTERVAL_SECONDS: u64 = 3;
@@ -60,7 +60,7 @@ fn get(conn: &Connection, key: &str) -> Result<Option<String>, BackendClientErro
         |row| row.get(0),
     )
     .optional()
-    .map_err(|e| backend_error("settings", -7, format!("读取设置失败：{e}")))
+    .map_err(crate::error::fail_with("settings", -7, "读取设置失败："))
 }
 
 fn set(conn: &Connection, key: &str, value: &str) -> Result<(), BackendClientError> {
@@ -69,7 +69,7 @@ fn set(conn: &Connection, key: &str, value: &str) -> Result<(), BackendClientErr
          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
         params![key, value, super::account_repo::now_iso()],
     )
-    .map_err(|e| backend_error("settings", -7, format!("保存设置失败：{e}")))?;
+    .map_err(crate::error::fail_with("settings", -7, "保存设置失败："))?;
     Ok(())
 }
 
@@ -78,7 +78,7 @@ fn set_if_missing(conn: &Connection, key: &str, value: &str) -> Result<(), Backe
         "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
         params![key, value, super::account_repo::now_iso()],
     )
-    .map_err(|e| backend_error("settings", -7, format!("迁移设置失败：{e}")))?;
+    .map_err(crate::error::fail_with("settings", -7, "迁移设置失败："))?;
     Ok(())
 }
 
@@ -92,7 +92,7 @@ pub fn save_api_key(conn: &Connection, api_key: &str) -> Result<(), BackendClien
 
 pub fn clear_api_key(conn: &Connection) -> Result<(), BackendClientError> {
     conn.execute("DELETE FROM app_settings WHERE key = ?1", [API_KEY])
-        .map_err(|e| backend_error("settings", -7, format!("清除 API Key 失败：{e}")))?;
+        .map_err(crate::error::fail_with("settings", -7, "清除 API Key 失败："))?;
     Ok(())
 }
 
@@ -125,7 +125,7 @@ pub fn take_legacy_transfer_intervals(
             "DELETE FROM app_settings WHERE key = 'transfer_intervals'",
             [],
         )
-        .map_err(|e| backend_error("settings", -7, format!("清理旧转存间隔失败：{e}")))?;
+        .map_err(crate::error::fail_with("settings", -7, "清理旧转存间隔失败："))?;
     }
     Ok(parsed)
 }

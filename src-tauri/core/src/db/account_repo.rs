@@ -9,7 +9,7 @@ use crate::error::{backend_error, BackendClientError};
 pub fn list_accounts(conn: &Connection) -> Result<Vec<AccountRow>, BackendClientError> {
     let mut stmt = conn
         .prepare("SELECT id, provider, display_name, status, login_name, purpose, last_checked, pending_reason, credential FROM provider_accounts ORDER BY provider, display_name")
-        .map_err(|e| backend_error("db", -7, format!("读取账号失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取账号失败："))?;
     let rows = stmt
         .query_map([], |row| {
             Ok(AccountRow {
@@ -24,10 +24,10 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<AccountRow>, BackendClient
                 credential: row.get(8)?,
             })
         })
-        .map_err(|e| backend_error("db", -7, format!("读取账号失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取账号失败："))?;
     let mut accounts = Vec::new();
     for row in rows {
-        accounts.push(row.map_err(|e| backend_error("db", -7, format!("读取账号失败：{e}")))?);
+        accounts.push(row.map_err(crate::error::fail_with("db", -7, "读取账号失败："))?);
     }
     Ok(accounts)
 }
@@ -61,7 +61,7 @@ pub fn upsert_account(conn: &Connection, account: &AccountRow) -> Result<(), Bac
             now_iso(),
         ],
     )
-    .map_err(|e| backend_error("db", -7, format!("保存账号失败：{e}")))?;
+    .map_err(crate::error::fail_with("db", -7, "保存账号失败："))?;
     Ok(())
 }
 
@@ -85,7 +85,7 @@ pub fn upsert_account_metadata(
         params![account.id, account.provider, account.display_name, account.status, account.login_name,
             account.purpose, account.last_checked, account.pending_reason, now_iso(), now_iso()],
     )
-    .map_err(|e| backend_error("db", -7, format!("保存账号元数据失败：{e}")))?;
+    .map_err(crate::error::fail_with("db", -7, "保存账号元数据失败："))?;
     Ok(())
 }
 
@@ -101,7 +101,7 @@ pub fn update_account_credential(
             "UPDATE provider_accounts SET credential=?2, updated_at=?3 WHERE id=?1",
             params![id, credential, now_iso()],
         )
-        .map_err(|e| backend_error("db", -7, format!("更新账号凭证失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "更新账号凭证失败："))?;
     if affected == 0 {
         return Err(backend_error("db", -3, "账号不存在"));
     }
@@ -120,7 +120,7 @@ pub fn save_account_credential(
          pending_reason=NULL, last_checked='刚刚', updated_at=?4 WHERE id=?1",
             params![id, credential, login_name, now_iso()],
         )
-        .map_err(|e| backend_error("db", -7, format!("保存账号凭证失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "保存账号凭证失败："))?;
     if affected == 0 {
         return Err(backend_error("db", -3, "账号不存在"));
     }
@@ -138,7 +138,7 @@ pub fn mark_account_attention(
          last_checked='刚刚', updated_at=?3 WHERE id=?1",
         params![id, reason, now_iso()],
     )
-    .map_err(|e| backend_error("db", -7, format!("更新账号状态失败：{e}")))?;
+    .map_err(crate::error::fail_with("db", -7, "更新账号状态失败："))?;
     Ok(())
 }
 
@@ -150,7 +150,7 @@ pub fn clear_account_credential(conn: &Connection, id: &str) -> Result<(), Backe
          pending_reason='本地会话已清理', last_checked='刚刚', updated_at=?2 WHERE id=?1",
             params![id, now_iso()],
         )
-        .map_err(|e| backend_error("db", -7, format!("清理账号凭证失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "清理账号凭证失败："))?;
     if affected == 0 {
         return Err(backend_error("db", -3, "账号不存在"));
     }
@@ -160,7 +160,7 @@ pub fn clear_account_credential(conn: &Connection, id: &str) -> Result<(), Backe
 /// 按 `id` 删除账号。
 pub fn delete_account(conn: &Connection, id: &str) -> Result<(), BackendClientError> {
     conn.execute("DELETE FROM provider_accounts WHERE id = ?1", params![id])
-        .map_err(|e| backend_error("db", -7, format!("删除账号失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "删除账号失败："))?;
     Ok(())
 }
 
@@ -184,7 +184,7 @@ pub fn find_account(conn: &Connection, id: &str) -> Result<Option<AccountRow>, B
         },
     )
     .optional()
-    .map_err(|e| backend_error("db", -7, format!("查询账号失败：{e}")))
+    .map_err(crate::error::fail_with("db", -7, "查询账号失败："))
 }
 
 /// 当前 UTC 时间的 RFC 3339 字符串，用作 `created_at` / `updated_at` 时间戳。

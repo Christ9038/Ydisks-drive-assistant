@@ -86,8 +86,9 @@ pub fn extract_xunlei_share_id(url: &str) -> Option<String> {
 fn xunlei_captcha_sign(credential: &XunleiCredential) -> (String, String) {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().to_string())
-        .unwrap_or_else(|_| "0".to_string());
+        .unwrap_or_default()
+        .as_millis()
+        .to_string();
     let package_name = if credential.package_name.trim().is_empty() {
         XUNLEI_PACKAGE_NAME
     } else {
@@ -331,7 +332,7 @@ pub fn xunlei_credential_to_storage(
 ) -> Result<String, BackendClientError> {
     serde_json::to_string(credential)
         .map(|json| format!("xunlei:token_json:{json}"))
-        .map_err(|error| backend_error("xunlei_auth", -5, format!("保存迅雷凭证失败：{error}")))
+        .map_err(crate::error::fail_with("xunlei_auth", -5, "保存迅雷凭证失败："))
 }
 
 /// 解析存储串为迅雷凭证：支持 `xunlei:token_json:` 新格式与裸 token 旧格式；校验 access_token 与 client_id，缺失字段用默认值补齐。
@@ -348,9 +349,7 @@ pub fn normalize_xunlei_credential(
     }
 
     if let Some(json) = trimmed.strip_prefix("xunlei:token_json:") {
-        let mut parsed = serde_json::from_str::<XunleiCredential>(json).map_err(|error| {
-            backend_error("xunlei_auth", -2, format!("解析迅雷凭证失败：{error}"))
-        })?;
+        let mut parsed = serde_json::from_str::<XunleiCredential>(json).map_err(crate::error::fail_with("xunlei_auth", -2, "解析迅雷凭证失败："))?;
         if parsed.access_token.trim().is_empty() {
             return Err(backend_error(
                 "xunlei_auth",
@@ -564,8 +563,11 @@ async fn xunlei_refresh_access_token(
     credential.refresh_token =
         as_string(data.get("refresh_token")).if_empty_then(|| credential.refresh_token.clone());
     credential.expires_in = data.get("expires_in").and_then(Value::as_u64).unwrap_or(0);
-    credential.user_id =
-        as_string(data.get("user_id")).if_empty_then(|| as_string(data.get("sub")));
+    // 刷新结果里没有用户 ID 时保留原来的：刷新验证码要用它，清空后会要求重新登录。
+    let user_id = as_string(data.get("user_id")).if_empty_then(|| as_string(data.get("sub")));
+    if !user_id.is_empty() {
+        credential.user_id = user_id;
+    }
     Ok(())
 }
 
@@ -711,9 +713,7 @@ async fn xunlei_device_login(account_id: &str) -> Result<XunleiDeviceLogin, Back
 
 /// 将扫码 URL 渲染为 260×260 的 SVG 二维码字符串。
 fn xunlei_qrcode_svg(value: &str) -> Result<String, BackendClientError> {
-    let code = QrCode::new(value.as_bytes()).map_err(|error| {
-        backend_error("xunlei_qrcode", -5, format!("生成迅雷二维码失败：{error}"))
-    })?;
+    let code = QrCode::new(value.as_bytes()).map_err(crate::error::fail_with("xunlei_qrcode", -5, "生成迅雷二维码失败："))?;
     Ok(code
         .render::<svg::Color<'_>>()
         .min_dimensions(260, 260)
@@ -729,7 +729,7 @@ pub(crate) async fn start_xunlei_login(
     let login = xunlei_device_login(account_id).await?;
     let mut sessions = xunlei_login_sessions()
         .lock()
-        .map_err(|_| backend_error("xunlei_qrcode", -7, "迅雷登录会话锁定失败"))?;
+        .map_err(crate::error::fail_plain("xunlei_qrcode", -7, "迅雷登录会话锁定失败"))?;
     sessions.insert(
         account_id.to_string(),
         XunleiLoginSession {
@@ -879,7 +879,7 @@ async fn xunlei_json_request(
         }
         return Ok(data);
     }
-    Err(last_error.unwrap_or_else(|| backend_error(stage, 1002, "迅雷接口重试失败")))
+    Err(last_error.unwrap_or(backend_error(stage, 1002, "迅雷接口重试失败")))
 }
 
 /// 执行迅雷带鉴权的 POST（JSON 请求体）：重试与自动刷新逻辑同 `xunlei_json_request`。
@@ -938,7 +938,7 @@ pub async fn xunlei_json_get(
         }
         return Ok(data);
     }
-    Err(last_error.unwrap_or_else(|| backend_error(stage, 1002, "迅雷接口重试失败")))
+    Err(last_error.unwrap_or(backend_error(stage, 1002, "迅雷接口重试失败")))
 }
 
 /// 校验迅雷凭证能否访问云盘目录：依次尝试凭证自带 api_base 与默认 base，401/403 提示重新登录，成功返回可用 api_base。
@@ -989,13 +989,11 @@ pub async fn xunlei_validate_drive_access(
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| {
-        backend_error(
-            "xunlei_auth",
-            1002,
-            "迅雷授权无法访问文件目录，请重新登录",
-        )
-    }))
+    Err(last_error.unwrap_or(backend_error(
+        "xunlei_auth",
+        1002,
+        "迅雷授权无法访问文件目录，请重新登录",
+    )))
 }
 
 /// 校验迅雷登录态并返回登录信息：先验证目录访问权限，再取用户昵称，最后刷新存储串中的 api_base。
@@ -1108,14 +1106,17 @@ pub(crate) async fn transfer_xunlei_share(
     let pass_code = extract_query_param(source_url, "pwd").unwrap_or_default();
     let browse = xunlei_browse_share(&mut credential, &share_id, &pass_code).await?;
     let pass_code_token = as_string(browse.get("pass_code_token"));
-    let file_ids = browse
-        .get("files")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let files = browse.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
+    let file_ids = files
+        .iter()
         .map(|file| as_string(file.get("id")))
         .filter(|id| !id.is_empty())
         .collect::<Vec<_>>();
+    let source_names = files
+        .iter()
+        .map(|file| as_string(file.get("name")))
+        .filter(|name| !name.is_empty())
+        .collect::<std::collections::HashSet<_>>();
     if file_ids.is_empty() {
         return Err(backend_error(
             "xunlei_share",
@@ -1150,17 +1151,23 @@ pub(crate) async fn transfer_xunlei_share(
     }
 
     let mut task = Value::Null;
+    let mut finished = false;
     for _ in 0..30 {
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::sleep(crate::http::client::poll_delay(Duration::from_millis(800))).await;
         let url = format!("https://api-pan.xunlei.com/drive/v1/tasks/{task_id}");
         task = xunlei_json_request(&mut credential, "GET", &url, None, "xunlei_task", 20).await?;
         let message = as_string(task.get("message"));
         if message == "完成" || as_string(task.get("phase")) == "PHASE_TYPE_COMPLETE" {
+            finished = true;
             break;
         }
         if message.contains("失败") || message.contains("错误") {
             return Err(backend_error("xunlei_task", -4, message));
         }
+    }
+    if !finished {
+        // 没等到完成就去找文件，可能找到目录里别的文件并把它们分享出去。
+        return Err(backend_error("xunlei_task", -4, "迅雷转存任务超时，请稍后到网盘里确认后重试"));
     }
 
     let mut saved_ids = Vec::new();
@@ -1178,12 +1185,14 @@ pub(crate) async fn transfer_xunlei_share(
         }
     }
     if saved_ids.is_empty() {
+        // 任务里没有新旧 ID 对照时，在目标目录里按原文件名找；只认同名文件，
+        // 避免把目录里原有的其它文件当成转存结果分享出去。
         let list_url = url_with_params(
             &format!("{}/files", credential.api_base),
             &[
                 ("parent_id", normalize_xunlei_parent_id(target_folder_ref)),
                 ("usage", "DISPLAY".to_string()),
-                ("limit", "10".to_string()),
+                ("limit", "100".to_string()),
             ],
         );
         let list = xunlei_json_request(&mut credential, "GET", &list_url, None, "xunlei_files", 20)
@@ -1193,6 +1202,7 @@ pub(crate) async fn transfer_xunlei_share(
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
+            .filter(|file| source_names.contains(&as_string(file.get("name"))))
             .map(|file| as_string(file.get("id")))
             .filter(|id| !id.is_empty())
             .collect();
@@ -1221,7 +1231,7 @@ pub(crate) async fn check_xunlei_login_status(
     let session = {
         let sessions = xunlei_login_sessions()
             .lock()
-            .map_err(|_| backend_error("xunlei_token", -7, "迅雷登录会话锁定失败"))?;
+            .map_err(crate::error::fail_plain("xunlei_token", -7, "迅雷登录会话锁定失败"))?;
         sessions.get(account_id).cloned()
     }
     .ok_or_else(|| backend_error("xunlei_token", 1002, "请先生成迅雷授权二维码"))?;
@@ -1503,3 +1513,9 @@ mod tests {
         assert_eq!(32, credential.device_id.len());
     }
 }
+
+#[cfg(test)]
+mod mock_tests;
+
+#[cfg(test)]
+mod login_mock_tests;

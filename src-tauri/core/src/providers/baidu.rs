@@ -92,8 +92,31 @@ pub(crate) async fn baidu_account_info(
     })
 }
 
-/// 获取百度 bdstoken，转存与创建分享接口都需要它作为防伪参数；未返回时报 `baidu_bdstoken` 错误。
+/// bdstoken 的缓存时长：同一个登录态的 bdstoken 不变，扫描很多目录时不必每个目录都重新取一次。
+const BDSTOKEN_TTL: std::time::Duration =
+    if cfg!(any(test, feature = "http-mock")) { std::time::Duration::from_millis(500) } else { std::time::Duration::from_secs(300) };
+
+/// （作用域 + Cookie 摘要）→（bdstoken, 取得时间）。只存 Cookie 的摘要，不存原文。
+static BDSTOKENS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>> =
+    std::sync::OnceLock::new();
+
+fn bdstoken_cache_key(cookie: &str) -> String {
+    use sha1::{Digest, Sha1};
+    let digest = Sha1::digest(cookie.trim().as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}|{hex}", crate::http::client::request_scope())
+}
+
+/// 取百度 bdstoken（写接口与列目录都要带）。同一登录态 5 分钟内复用，未返回时报 `baidu_bdstoken` 错误。
 pub async fn baidu_get_bdstoken(cookie: &str) -> Result<String, BackendClientError> {
+    let key = bdstoken_cache_key(cookie);
+    let cache = BDSTOKENS.get_or_init(Default::default);
+    let cached = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
+    if let Some((token, at)) = cached {
+        if at.elapsed() < BDSTOKEN_TTL {
+            return Ok(token);
+        }
+    }
     let headers = baidu_headers(cookie, "https://pan.baidu.com/disk/home");
     let url = "https://pan.baidu.com/api/gettemplatevariable?fields=[%22bdstoken%22]&channel=chunlei&web=1&app_id=250528&bdstoken=null&clienttype=0";
     let data = run_http_json_request::<serde_json::Value>(
@@ -112,15 +135,21 @@ pub async fn baidu_get_bdstoken(cookie: &str) -> Result<String, BackendClientErr
     if token.is_empty() {
         return Err(backend_error("baidu_bdstoken", -4, "百度未返回 bdstoken"));
     }
+    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|_, (_, at)| at.elapsed() < BDSTOKEN_TTL);
+    cache.insert(key, (token.clone(), std::time::Instant::now()));
     Ok(token)
 }
 
-/// 列出百度指定目录下的文件元数据（含子目录与文件），`errno` 非 0 时返回空列表。
-pub async fn baidu_list_files(
-    cookie: &str,
-    path: &str,
-    bdstoken: &str,
-) -> Result<Vec<Value>, BackendClientError> {
+/// 目录不存在（`errno=-9`）。
+const BAIDU_NOT_FOUND: i64 = -9;
+/// 列目录每页条数。
+const BAIDU_LIST_PAGE: usize = 100;
+/// 列目录最多翻的页数（共 10000 条）。
+const BAIDU_LIST_MAX_PAGES: usize = 100;
+
+/// 列百度目录的一页（按修改时间倒序）。目录不存在返回空；登录失效等其它错误如实返回，不当成空目录。
+async fn baidu_list_page(cookie: &str, path: &str, bdstoken: &str, page: usize) -> Result<Vec<Value>, BackendClientError> {
     let headers = baidu_headers(cookie, "https://pan.baidu.com/disk/home");
     let url = url_with_params(
         "https://pan.baidu.com/api/list",
@@ -128,7 +157,9 @@ pub async fn baidu_list_files(
             ("dir", path.to_string()),
             ("order", "time".to_string()),
             ("desc", "1".to_string()),
-            ("limit", "100".to_string()),
+            ("page", page.to_string()),
+            ("num", BAIDU_LIST_PAGE.to_string()),
+            ("limit", BAIDU_LIST_PAGE.to_string()),
             ("web", "1".to_string()),
             ("app_id", "250528".to_string()),
             ("bdstoken", bdstoken.to_string()),
@@ -136,16 +167,44 @@ pub async fn baidu_list_files(
             ("channel", "chunlei".to_string()),
         ],
     );
-    let data =
-        run_http_json_request::<Value>("GET", &url, &headers, None, "baidu_list", 30).await?;
-    if data.get("errno").and_then(Value::as_i64).unwrap_or(-1) != 0 {
-        return Ok(Vec::new());
+    let data = run_http_json_request::<Value>("GET", &url, &headers, None, "baidu_list", 30).await?;
+    match data.get("errno").and_then(Value::as_i64).unwrap_or(-1) {
+        0 => Ok(data.get("list").and_then(Value::as_array).cloned().unwrap_or_default()),
+        BAIDU_NOT_FOUND => Ok(Vec::new()),
+        errno => Err(backend_error(
+            "baidu_list",
+            errno as i32,
+            baidu_response_error_message(&data, "读取百度目录失败，请检查登录状态"),
+        )),
     }
-    Ok(data
-        .get("list")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
+}
+
+/// 列出百度指定目录下最新的一页（100 条，按修改时间倒序），用于转存后找刚保存的文件。
+/// 目录不存在返回空列表；其它错误如实返回。
+pub async fn baidu_list_files(
+    cookie: &str,
+    path: &str,
+    bdstoken: &str,
+) -> Result<Vec<Value>, BackendClientError> {
+    baidu_list_page(cookie, path, bdstoken, 1).await
+}
+
+/// 列出百度指定目录下的全部条目（自动翻页，最多 [`BAIDU_LIST_MAX_PAGES`] 页）。
+pub async fn baidu_list_all_files(
+    cookie: &str,
+    path: &str,
+    bdstoken: &str,
+) -> Result<Vec<Value>, BackendClientError> {
+    let mut all = Vec::new();
+    for page in 1..=BAIDU_LIST_MAX_PAGES {
+        let items = baidu_list_page(cookie, path, bdstoken, page).await?;
+        let last = items.len() < BAIDU_LIST_PAGE;
+        all.extend(items);
+        if last {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 /// 归一化百度分享链接：补全 `https://pan.baidu.com/s/` 前缀，去掉多余查询参数，并在有提取码时拼接 `?pwd=`。
@@ -401,20 +460,8 @@ pub async fn baidu_read_share(
     } else if wx_errno == 9019 || !pwd.is_empty() {
         baidu_share_api_list(&session_cookie, &surl_verify, &verified_sekey).await?
     } else {
-        let wx_errno = wx_data.get("errno").and_then(Value::as_i64).unwrap_or(-1);
-        let message = if wx_errno == 9019 {
-            if pwd.is_empty() {
-                "百度分享需要提取码，请在链接后添加 ?pwd=xxxx，或在 CSV 第三列填写提取码，errno=9019"
-                    .to_string()
-            } else {
-                baidu_response_error_message(
-                    &wx_data,
-                    "百度提取码验证未生效，请检查提取码或重新登录百度账号",
-                )
-            }
-        } else {
-            baidu_response_error_message(&wx_data, "无法读取百度分享文件列表")
-        };
+        // 9019（需要提取码）与带提取码的情况都已回退到 share/list，这里只剩其它错误。
+        let message = baidu_response_error_message(&wx_data, "无法读取百度分享文件列表");
         return Err(backend_error("baidu_wxlist", 1002, message));
     };
 
@@ -449,7 +496,7 @@ pub async fn baidu_create_share(
     let pset_form = form_encode_pairs(&[
         (
             "fid_list",
-            serde_json::to_string(&share_fids).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&share_fids).unwrap_or_default(),
         ),
         ("schannel", "4".to_string()),
         ("channel_list", "[]".to_string()),
@@ -484,6 +531,24 @@ pub async fn baidu_create_share(
     }
 
     Ok(normalize_baidu_share_url(&link, share_pwd))
+}
+
+/// 从转存接口响应的 `extra.list[].to_fs_id` 取出转存后的文件 ID（数字或字符串），没有时返回空。
+fn baidu_transferred_fs_ids(transfer_data: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    for item in transfer_data
+        .get("extra")
+        .and_then(|extra| extra.get("list"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = json_scalar_to_string(item.get("to_fs_id"));
+        if !id.is_empty() && id != "0" && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 /// 转存百度分享链接到指定目录，并生成新的百度分享链接。
@@ -550,7 +615,7 @@ pub async fn transfer_baidu_share(
     let transfer_form = form_encode_pairs(&[
         (
             "fsidlist",
-            serde_json::to_string(&fsids).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&fsids).unwrap_or_default(),
         ),
         ("path", target_path.clone()),
     ]);
@@ -580,13 +645,18 @@ pub async fn transfer_baidu_share(
         ));
     }
 
+    // 转存接口会在 extra.list 里给出每个文件转存后的 to_fs_id：有就直接用，最准确。
+    // 同名文件已存在时（ondup=newcopy）新文件会被改名，按文件名找可能找到原来那个旧文件。
+    let mut share_fids = baidu_transferred_fs_ids(&transfer_data);
     let mut search_dirs = vec![
         target_path.clone(),
         "/".to_string(),
         "/我的资源".to_string(),
     ];
     search_dirs.dedup();
-    let mut share_fids = Vec::new();
+    if !share_fids.is_empty() {
+        search_dirs.clear();
+    }
     for dir in search_dirs {
         for entry in baidu_list_files(&session_cookie, &dir, &bdstoken).await? {
             let name = as_string(entry.get("server_filename"));
@@ -623,6 +693,7 @@ mod tests {
     use super::*;
 
     /// 在阻塞上下文执行异步 future，供 live 测试复用。
+    #[cfg(feature = "live-tests")]
     fn block_on_test<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Runtime::new()
             .expect("test tokio runtime should start")
@@ -642,6 +713,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "live-tests")]
     #[ignore]
     fn live_baidu_account_info_should_succeed() {
         // 优先从桌面应用已登录的 SQLite 账号读取 cookie；也可用环境变量兜底。
@@ -659,6 +731,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "live-tests")]
     #[ignore]
     fn live_baidu_transfer_should_complete() {
         let cookie = crate::db::testdb::read_connected_credential("baidu")

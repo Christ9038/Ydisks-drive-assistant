@@ -295,6 +295,7 @@ mod tests {
     /// 只读 live 测试：读取 `YDISKS_LIVE_<平台>_SHARE_URL` 指定的分享（不转存、不建分享）。
     /// 运行：`YDISKS_LIVE_QUARK_SHARE_URL=... cargo test -p ydisks-core -- --ignored live_inspect_share`。
     #[test]
+    #[cfg(feature = "live-tests")]
     #[ignore]
     fn live_inspect_share_should_read_configured_shares() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");

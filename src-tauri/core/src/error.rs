@@ -35,6 +35,18 @@ pub fn backend_error(stage: &str, code: i32, message: impl Into<String>) -> Back
     }
 }
 
+/// 生成「把底层错误转成 [`BackendClientError`]」的映射函数，用于 `.map_err(fail_with(..))`：
+/// 消息为 `prefix` 后面接底层错误的文字（如 `fail_with("db", -7, "读取设置失败：")`）。
+/// 所有调用点共用这一个转换，错误路径的行为集中在这里测试。
+pub fn fail_with<'a, E: fmt::Display>(stage: &'a str, code: i32, prefix: &'a str) -> impl FnOnce(E) -> BackendClientError + 'a {
+    move |error| backend_error(stage, code, format!("{prefix}{error}"))
+}
+
+/// 同 [`fail_with`]，但忽略底层错误的文字，只用固定消息（如锁被污染、通道关闭这类不需要细节的错误）。
+pub fn fail_plain<'a, E>(stage: &'a str, code: i32, message: &'a str) -> impl FnOnce(E) -> BackendClientError + 'a {
+    move |_| backend_error(stage, code, message)
+}
+
 /// 构造带详情的错误（如迅雷 review 面板所需的 creditKey / reviewUrl 等）。
 pub fn backend_error_with_details(
     stage: &str,

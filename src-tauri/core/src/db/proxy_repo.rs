@@ -28,15 +28,16 @@ pub struct AccountNetworkView {
     pub proxy_id: Option<String>,
 }
 
-fn db_err(action: &str, e: impl std::fmt::Display) -> BackendClientError {
-    backend_error("db", -7, format!("{action}失败：{e}"))
+/// 代理表读写错误的映射函数：消息为 `{动作}失败：{底层错误}`。
+fn db_err<E: std::fmt::Display>(action: &'static str) -> impl FnOnce(E) -> BackendClientError {
+    move |e| backend_error("db", -7, format!("{action}失败：{e}"))
 }
 
 /// 列出代理池（脱敏）。
 pub fn list_proxies(conn: &Connection) -> Result<Vec<ProxyView>, BackendClientError> {
     let mut stmt = conn
         .prepare("SELECT id, name, url FROM proxies ORDER BY created_at, id")
-        .map_err(|e| db_err("读取代理", e))?;
+        .map_err(db_err("读取代理"))?;
     let rows = stmt
         .query_map([], |row| {
             Ok((
@@ -45,10 +46,10 @@ pub fn list_proxies(conn: &Connection) -> Result<Vec<ProxyView>, BackendClientEr
                 row.get::<_, String>(2)?,
             ))
         })
-        .map_err(|e| db_err("读取代理", e))?;
+        .map_err(db_err("读取代理"))?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, name, url) = row.map_err(|e| db_err("读取代理", e))?;
+        let (id, name, url) = row.map_err(db_err("读取代理"))?;
         out.push(ProxyView {
             id,
             name,
@@ -76,7 +77,7 @@ pub fn upsert_proxy(
                 r.get(0)
             })
             .optional()
-            .map_err(|e| db_err("查询代理", e))?;
+            .map_err(db_err("查询代理"))?;
         existing.ok_or_else(|| backend_error("network", -3, "代理地址不能为空"))?
     } else {
         parse_proxy_url(url)?
@@ -86,7 +87,7 @@ pub fn upsert_proxy(
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, url = excluded.url",
         params![id, name, normalized, now_iso()],
     )
-    .map_err(|e| db_err("保存代理", e))?;
+    .map_err(db_err("保存代理"))?;
     Ok(ProxyView {
         id: id.to_string(),
         name: name.to_string(),
@@ -100,9 +101,9 @@ pub fn delete_proxy(conn: &Connection, id: &str) -> Result<(), BackendClientErro
         "UPDATE provider_accounts SET network_mode = 'direct', proxy_id = NULL WHERE proxy_id = ?1",
         params![id],
     )
-    .map_err(|e| db_err("清理账号代理引用", e))?;
+    .map_err(db_err("清理账号代理引用"))?;
     conn.execute("DELETE FROM proxies WHERE id = ?1", params![id])
-        .map_err(|e| db_err("删除代理", e))?;
+        .map_err(db_err("删除代理"))?;
     Ok(())
 }
 
@@ -124,7 +125,7 @@ pub fn set_account_network(
                     Ok(true)
                 })
                 .optional()
-                .map_err(|e| db_err("查询代理", e))?
+                .map_err(db_err("查询代理"))?
                 .unwrap_or(false);
             if !exists {
                 return Err(backend_error("network", -3, "所选代理不存在"));
@@ -144,7 +145,7 @@ pub fn set_account_network(
             "UPDATE provider_accounts SET network_mode = ?2, proxy_id = ?3 WHERE id = ?1",
             params![account_id, mode, proxy_id],
         )
-        .map_err(|e| db_err("保存账号网络方式", e))?;
+        .map_err(db_err("保存账号网络方式"))?;
     if affected == 0 {
         return Err(backend_error("db", -3, "账号不存在"));
     }
@@ -157,7 +158,7 @@ pub fn list_account_networks(
 ) -> Result<Vec<AccountNetworkView>, BackendClientError> {
     let mut stmt = conn
         .prepare("SELECT id, network_mode, proxy_id FROM provider_accounts")
-        .map_err(|e| db_err("读取账号网络方式", e))?;
+        .map_err(db_err("读取账号网络方式"))?;
     let rows = stmt
         .query_map([], |row| {
             Ok(AccountNetworkView {
@@ -166,8 +167,8 @@ pub fn list_account_networks(
                 proxy_id: row.get(2)?,
             })
         })
-        .map_err(|e| db_err("读取账号网络方式", e))?;
-    rows.map(|r| r.map_err(|e| db_err("读取账号网络方式", e)))
+        .map_err(db_err("读取账号网络方式"))?;
+    rows.map(|r| r.map_err(db_err("读取账号网络方式")))
         .collect()
 }
 
@@ -184,7 +185,7 @@ pub fn load_account_network(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(|e| db_err("查询账号网络方式", e))?;
+        .map_err(db_err("查询账号网络方式"))?;
     let (mode, proxy_id) = row.ok_or_else(|| backend_error("db", -3, "账号不存在"))?;
     if mode != "proxy" {
         return Ok(NetworkConfig::Direct);
@@ -195,7 +196,7 @@ pub fn load_account_network(
             r.get(0)
         })
         .optional()
-        .map_err(|e| db_err("查询代理", e))?;
+        .map_err(db_err("查询代理"))?;
     let url =
         url.ok_or_else(|| backend_error("network", -3, "账号使用的代理已被删除，请重新选择"))?;
     Ok(NetworkConfig::proxy(pid, url))

@@ -159,4 +159,38 @@ describe('useApiConnection', () => {
     await act(async () => result.current.syncQuotaFromBackend());
     expect(result.current.quotaState.usedLinks).toBe(57);
   });
+
+  it('检测成功：清掉输入框里的明文，记下已配置，显示额度并加载后台资源', async () => {
+    const setToast = vi.fn();
+    const { result } = newHook(setToast);
+    act(() => result.current.setApiKeyDraft(' key-1 '));
+    await act(() => result.current.detectApiKey());
+    expect(configureBackendApiKey).toHaveBeenCalledWith('key-1');
+    expect(result.current.apiKey).toBe('');
+    expect(result.current.hasApiKey).toBe(true);
+    expect(result.current.apiConnectionStatus).toBe('connected');
+    expect(setToast).toHaveBeenLastCalledWith({ message: '后台已连接，剩余短链 99', tone: 'success' });
+    await waitFor(() => expect(loadBackendAssets).toHaveBeenCalled());
+  });
+
+  it('启动：已保存 Key 但读额度失败、读配置失败都标记为未连接；严格模式下只自动检测一次', async () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(true);
+    vi.mocked(loadBusinessSettings).mockResolvedValue({ transferIntervals: { quark: 4, baidu: 4, xunlei: 4 }, hasApiKey: true });
+    vi.mocked(loadBackendQuota).mockRejectedValue({ message: 'Key 已失效' });
+    const first = renderHook(() => useApiConnection(() => {}), { reactStrictMode: true });
+    await waitFor(() => expect(first.result.current.apiError).toContain('Key 已失效'));
+    expect(first.result.current.apiConnectionStatus).toBe('failed');
+    expect(loadBusinessSettings).toHaveBeenCalledTimes(1);
+
+    vi.mocked(loadBusinessSettings).mockRejectedValue({ message: '配置文件损坏' });
+    const second = newHook();
+    await waitFor(() => expect(second.result.current.apiError).toContain('配置文件损坏'));
+    expect(second.result.current.apiConnectionStatus).toBe('failed');
+  });
+
+  it('没有配置 Key 时同步额度是空操作', async () => {
+    const { result } = newHook();
+    await act(() => result.current.syncQuotaFromBackend());
+    expect(loadBackendQuota).not.toHaveBeenCalled();
+  });
 });

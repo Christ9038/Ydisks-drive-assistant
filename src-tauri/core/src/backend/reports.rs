@@ -204,7 +204,7 @@ pub async fn fetch_report_trend(
     )
     .await?;
     serde_json::from_value(data)
-        .map_err(|e| backend_error("reports", -6, format!("解析趋势数据失败：{e}")))
+        .map_err(crate::error::fail_with("reports", -6, "解析趋势数据失败："))
 }
 
 /// 单日按链接统计一页（原样返回 `{ items, page, has_more, next_page }`）。
@@ -257,7 +257,7 @@ pub async fn fetch_visit_logs(
     let path = visit_logs_path(start_time, end_time, cursor, limit);
     let data = get_json(auth, &path, "reports").await?;
     serde_json::from_value(data)
-        .map_err(|e| backend_error("reports", -6, format!("解析访问明细失败：{e}")))
+        .map_err(crate::error::fail_with("reports", -6, "解析访问明细失败："))
 }
 
 #[cfg(test)]

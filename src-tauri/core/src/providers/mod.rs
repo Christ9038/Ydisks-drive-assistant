@@ -232,3 +232,6 @@ pub async fn provider_account_info(
         )),
     }
 }
+
+#[cfg(test)]
+mod mock_tests;

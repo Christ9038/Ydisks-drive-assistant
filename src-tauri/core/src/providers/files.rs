@@ -3,14 +3,14 @@
 //! 接口与目录浏览（[`crate::providers::folders`]）相同，只是不再只保留文件夹：
 //! 夸克 `file/sort`、百度 `api/list`、迅雷 `drive/v1/files`。
 //!
-//! 已知限制：夸克单页 500 条、百度单次 100 条（与目录浏览一致，未做翻页）；迅雷按 `next_page_token` 翻页取全。
+//! 三个平台都自动翻页取全：夸克每页 500 条、百度每页 100 条（各最多 1 万条），迅雷按 `next_page_token`。
 
 use serde_json::Value;
 
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::{as_string, json_error_message, url_with_params};
-use crate::providers::baidu::{baidu_get_bdstoken, baidu_list_files};
-use crate::providers::quark::{quark_get, quark_params};
+use crate::providers::baidu::{baidu_get_bdstoken, baidu_list_all_files};
+use crate::providers::quark::quark_list_all;
 use crate::providers::share::{baidu_entries, quark_entries, xunlei_entries};
 use crate::providers::xunlei::{
     normalize_xunlei_credential, xunlei_json_get, xunlei_validate_drive_access,
@@ -33,21 +33,7 @@ pub async fn list_entries(
 ) -> Result<Vec<ProviderFileEntry>, BackendClientError> {
     match provider {
         Provider::Quark => {
-            let mut params = quark_params();
-            params.extend([
-                ("pdir_fid", normalize_quark_folder_ref(folder_ref)),
-                ("_page", "1".to_string()),
-                ("_size", "500".to_string()),
-                ("_fetch_total", "1".to_string()),
-                ("_sort", "file_type:asc,updated_at:desc".to_string()),
-            ]);
-            let url = url_with_params("https://drive-pc.quark.cn/1/clouddrive/file/sort", &params);
-            let data = quark_get(credential, &url, "quark_files").await?;
-            let items = data
-                .get("list")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let items = quark_list_all(credential, &normalize_quark_folder_ref(folder_ref), "quark_files").await?;
             Ok(with_folder_refs(quark_entries(&items), |entry| {
                 prefixed_quark_folder_ref(&entry.id)
             }))
@@ -62,7 +48,7 @@ pub async fn list_entries(
             }
             let path = normalize_baidu_folder_ref(folder_ref);
             let bdstoken = baidu_get_bdstoken(credential).await?;
-            let items = baidu_list_files(credential, &path, &bdstoken).await?;
+            let items = baidu_list_all_files(credential, &path, &bdstoken).await?;
             Ok(baidu_entries_with_paths(&items))
         }
         Provider::Xunlei => {
@@ -178,6 +164,7 @@ mod tests {
     /// 只读 live 测试：列出本机桌面端已登录账号的网盘根目录（不修改任何文件）。
     /// 运行：`cargo test -p ydisks-core -- --ignored live_list_entries`。
     #[test]
+    #[cfg(feature = "live-tests")]
     #[ignore]
     fn live_list_entries_root_should_succeed_for_logged_in_accounts() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");

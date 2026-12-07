@@ -4,7 +4,7 @@ use rusqlite::{params, Connection};
 
 use crate::db::account_repo::now_iso;
 use crate::db::models::{BatchRow, HistoryRow};
-use crate::error::{backend_error, BackendClientError};
+use crate::error::BackendClientError;
 
 /// 批次表查询 / 映射所用的全部列，按行顺序与 [`row_to_batch`] 的索引一一对应。
 const BATCH_COLUMNS: &str = "id, status, provider, provider_account_id, provider_account_name, ydisks_account_id, ydisks_account_name, target_folder_ref, short_link_target_count, total, completed, current_index, queue_position, retrying, waiting_quota, progress, current_step, local_engine, items_json, logs_json, short_link_targets_json, created_at, updated_at";
@@ -48,7 +48,7 @@ pub fn save_batch(conn: &Connection, batch: &BatchRow) -> Result<(), BackendClie
             now_iso(),
         ],
     )
-    .map_err(|e| backend_error("db", -7, format!("保存批次失败：{e}")))?;
+    .map_err(crate::error::fail_with("db", -7, "保存批次失败："))?;
     Ok(())
 }
 
@@ -58,13 +58,13 @@ pub fn list_batches(conn: &Connection) -> Result<Vec<BatchRow>, BackendClientErr
         .prepare(&format!(
             "SELECT {BATCH_COLUMNS} FROM batches ORDER BY updated_at DESC"
         ))
-        .map_err(|e| backend_error("db", -7, format!("读取批次失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取批次失败："))?;
     let rows = stmt
         .query_map([], row_to_batch)
-        .map_err(|e| backend_error("db", -7, format!("读取批次失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取批次失败："))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|e| backend_error("db", -7, format!("读取批次失败：{e}")))?);
+        out.push(row.map_err(crate::error::fail_with("db", -7, "读取批次失败："))?);
     }
     Ok(out)
 }
@@ -72,7 +72,7 @@ pub fn list_batches(conn: &Connection) -> Result<Vec<BatchRow>, BackendClientErr
 /// 按 `id` 删除批次。
 pub fn delete_batch(conn: &Connection, id: &str) -> Result<(), BackendClientError> {
     conn.execute("DELETE FROM batches WHERE id = ?1", params![id])
-        .map_err(|e| backend_error("db", -7, format!("删除批次失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "删除批次失败："))?;
     Ok(())
 }
 
@@ -96,7 +96,7 @@ pub fn save_history(conn: &Connection, history: &HistoryRow) -> Result<(), Backe
             history.logs_json,
         ],
     )
-    .map_err(|e| backend_error("db", -7, format!("保存历史失败：{e}")))?;
+    .map_err(crate::error::fail_with("db", -7, "保存历史失败："))?;
     Ok(())
 }
 
@@ -108,11 +108,11 @@ pub fn archive_batch(
 ) -> Result<(), BackendClientError> {
     let tx = conn
         .transaction()
-        .map_err(|e| backend_error("db", -7, format!("开始归档事务失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "开始归档事务失败："))?;
     save_history(&tx, history)?;
     delete_batch(&tx, batch_id)?;
     tx.commit()
-        .map_err(|e| backend_error("db", -7, format!("提交归档事务失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "提交归档事务失败："))?;
     tracing::info!(batch_id, history_id = %history.id, status = %history.status, "批次已原子归档");
     Ok(())
 }
@@ -121,7 +121,7 @@ pub fn archive_batch(
 pub fn list_history(conn: &Connection) -> Result<Vec<HistoryRow>, BackendClientError> {
     let mut stmt = conn
         .prepare("SELECT id, batch_id, status, created_at, total, completed, failed, items_json, logs_json FROM history ORDER BY created_at DESC")
-        .map_err(|e| backend_error("db", -7, format!("读取历史失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取历史失败："))?;
     let rows = stmt
         .query_map([], |row| {
             Ok(HistoryRow {
@@ -136,10 +136,10 @@ pub fn list_history(conn: &Connection) -> Result<Vec<HistoryRow>, BackendClientE
                 logs_json: row.get(8)?,
             })
         })
-        .map_err(|e| backend_error("db", -7, format!("读取历史失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取历史失败："))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|e| backend_error("db", -7, format!("读取历史失败：{e}")))?);
+        out.push(row.map_err(crate::error::fail_with("db", -7, "读取历史失败："))?);
     }
     Ok(out)
 }

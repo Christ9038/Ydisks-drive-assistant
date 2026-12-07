@@ -118,13 +118,7 @@ fn quark_has_api_session_cookie(cookie: &str) -> bool {
 pub(crate) fn capture_quark_login_from_window(
     window: &tauri::WebviewWindow,
 ) -> Result<QuarkLoginResult, BackendClientError> {
-    let cookies = quark_cookies_from_store(window.cookies().map_err(|error| {
-        backend_error(
-            "quark_login",
-            -7,
-            format!("读取夸克登录 Cookie 失败：{error}"),
-        )
-    })?);
+    let cookies = quark_cookies_from_store(window.cookies().map_err(crate::error::fail_with("quark_login", -7, "读取夸克登录 Cookie 失败："))?);
 
     let cookie = build_quark_cookie_header(cookies);
     if cookie.is_empty() {
@@ -275,7 +269,7 @@ async fn run_quark_json_request<T: Serialize>(
     let body = body
         .map(|payload| {
             serde_json::to_vec(payload)
-                .map_err(|error| backend_error(stage, -5, format!("序列化夸克请求失败：{error}")))
+                .map_err(crate::error::fail_with(stage, -5, "序列化夸克请求失败："))
         })
         .transpose()?;
     run_http_request(method, url, &quark_headers(cookie), body, stage, 60, "夸克").await
@@ -354,6 +348,35 @@ pub async fn quark_get(cookie: &str, url: &str, stage: &str) -> Result<Value, Ba
         run_quark_json_request(cookie, "GET", url, None::<&serde_json::Value>, stage).await?,
         stage,
     )
+}
+
+/// 列目录每页条数。
+const QUARK_LIST_PAGE: usize = 500;
+/// 列目录最多翻的页数（共 10000 条）。
+const QUARK_LIST_MAX_PAGES: usize = 20;
+
+/// 列出自己网盘里某个目录（`pdir_fid`，根目录 `"0"`）下的全部条目，自动翻页。
+pub async fn quark_list_all(cookie: &str, pdir_fid: &str, stage: &str) -> Result<Vec<Value>, BackendClientError> {
+    let mut all = Vec::new();
+    for page in 1..=QUARK_LIST_MAX_PAGES {
+        let mut params = quark_params();
+        params.extend([
+            ("pdir_fid", pdir_fid.to_string()),
+            ("_page", page.to_string()),
+            ("_size", QUARK_LIST_PAGE.to_string()),
+            ("_fetch_total", "1".to_string()),
+            ("_sort", "file_type:asc,updated_at:desc".to_string()),
+        ]);
+        let url = url_with_params("https://drive-pc.quark.cn/1/clouddrive/file/sort", &params);
+        let data = quark_get(cookie, &url, stage).await?;
+        let items = data.get("list").and_then(Value::as_array).cloned().unwrap_or_default();
+        let last = items.len() < QUARK_LIST_PAGE;
+        all.extend(items);
+        if last {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 /// 用 pwd_id + 提取码换取夸克分享的 stoken，后续浏览与转存都需要它；未返回时报 `quark_token` 错误。
@@ -488,7 +511,7 @@ pub async fn quark_poll_task(
         if done {
             return Ok(data);
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(crate::http::client::poll_delay(Duration::from_secs(1))).await;
     }
     Err(backend_error(stage, 200, "夸克任务超时"))
 }
@@ -821,6 +844,7 @@ mod tests {
 
     /// live：用桌面应用已登录的夸克 cookie 验证 account_info（只读，不改动网盘）。
     #[test]
+    #[cfg(feature = "live-tests")]
     #[ignore]
     fn live_quark_account_info_should_succeed() {
         let cookie = crate::db::testdb::read_connected_credential("quark")
@@ -839,6 +863,7 @@ mod tests {
 
     /// live：用已登录夸克 cookie 转存一个真实分享链接（需 env var 提供分享 URL，会写入网盘）。
     #[test]
+    #[cfg(feature = "live-tests")]
     #[ignore]
     fn live_quark_transfer_should_complete() {
         let cookie = crate::db::testdb::read_connected_credential("quark")

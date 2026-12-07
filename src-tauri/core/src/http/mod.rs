@@ -5,3 +5,7 @@
 
 pub mod client;
 pub mod network;
+
+/// 测试用的网盘 API 模拟服务。
+#[cfg(any(test, feature = "http-mock"))]
+pub mod mock;

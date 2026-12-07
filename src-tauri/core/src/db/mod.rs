@@ -24,7 +24,7 @@ impl DbState {
     /// 打开（或创建）指定路径的数据库并执行迁移。
     pub fn open(path: &std::path::Path) -> Result<Self, BackendClientError> {
         let conn = Connection::open(path)
-            .map_err(|e| backend_error("db", -7, format!("打开数据库失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "打开数据库失败："))?;
         migrate(&conn)?;
         Ok(DbState(Arc::new(Mutex::new(conn))))
     }
@@ -34,26 +34,26 @@ impl DbState {
 pub fn migrate(conn: &Connection) -> Result<(), BackendClientError> {
     let current: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|e| backend_error("db", -7, format!("读取数据库版本失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "读取数据库版本失败："))?;
     if current < 1 {
         conn.execute_batch(schema::SCHEMA_V1)
-            .map_err(|e| backend_error("db", -7, format!("初始化数据库失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "初始化数据库失败："))?;
         conn.execute_batch("PRAGMA user_version = 1")
-            .map_err(|e| backend_error("db", -7, format!("写入数据库版本失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "写入数据库版本失败："))?;
         tracing::info!("数据库已迁移到版本 1");
     }
     if current < 2 {
         conn.execute_batch(schema::SCHEMA_V2)
-            .map_err(|e| backend_error("db", -7, format!("迁移业务设置失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "迁移业务设置失败："))?;
         conn.execute_batch("PRAGMA user_version = 2")
-            .map_err(|e| backend_error("db", -7, format!("写入数据库版本失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "写入数据库版本失败："))?;
         tracing::info!("数据库已迁移到版本 2");
     }
     if current < 3 {
         conn.execute_batch(schema::SCHEMA_V3)
-            .map_err(|e| backend_error("db", -7, format!("迁移网络方式失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "迁移网络方式失败："))?;
         conn.execute_batch("PRAGMA user_version = 3")
-            .map_err(|e| backend_error("db", -7, format!("写入数据库版本失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "写入数据库版本失败："))?;
         tracing::info!("数据库已迁移到版本 3");
     }
     Ok(())
@@ -74,11 +74,11 @@ where
     spawn_blocking(move || {
         let mut conn = db
             .lock()
-            .map_err(|_| backend_error(&stage, -7, "数据库锁定失败"))?;
+            .map_err(crate::error::fail_plain(&stage, -7, "数据库锁定失败"))?;
         f(&mut conn)
     })
     .await
-    .map_err(|e| backend_error("db", -7, format!("数据库任务失败：{e}")))?
+    .map_err(crate::error::fail_with("db", -7, "数据库任务失败："))?
 }
 
 /// 把数据库里的平台字符串转换为 [`Provider`]；未知值返回 `provider` 错误。
@@ -154,7 +154,7 @@ pub fn open_data_dir(
     config: &crate::runtime_config::RuntimeConfigState,
 ) -> Result<DbState, BackendClientError> {
     std::fs::create_dir_all(data_dir)
-        .map_err(|e| backend_error("db", -7, format!("创建数据目录失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "创建数据目录失败："))?;
     let db_path = data_dir.join("ydisks.db");
     tracing::info!(?db_path, "初始化数据库");
     let state = DbState::open(&db_path)?;
@@ -162,7 +162,7 @@ pub fn open_data_dir(
         let conn = state
             .0
             .lock()
-            .map_err(|_| backend_error("db", -7, "数据库锁定失败"))?;
+            .map_err(crate::error::fail_plain("db", -7, "数据库锁定失败"))?;
         if let Some(intervals) = settings_repo::take_legacy_transfer_intervals(&conn)? {
             config.save_and_reload(|config| config.transfer_intervals = intervals)?;
             tracing::info!("旧版数据库转存间隔已迁移到运行配置文件");
@@ -172,7 +172,7 @@ pub fn open_data_dir(
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| backend_error("db", -7, format!("限制数据库文件权限失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -7, "限制数据库文件权限失败："))?;
     }
     Ok(state)
 }
@@ -184,7 +184,7 @@ pub fn init_db(app: &tauri::AppHandle) -> Result<(), BackendClientError> {
     let data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|e| backend_error("db", -7, format!("获取数据目录失败：{e}")))?;
+        .map_err(crate::error::fail_with("db", -7, "获取数据目录失败："))?;
     let config = crate::runtime_config::state(app)?;
     let state = open_data_dir(&data_dir, &config)?;
     app.manage(state);
@@ -215,7 +215,7 @@ async fn spawn_blocking<T: Send + 'static>(
 pub fn db(app: &impl CoreState) -> Result<Arc<Mutex<Connection>>, BackendClientError> {
     app.db_state()
         .map(|state| state.0)
-        .ok_or_else(|| backend_error("db", -7, "数据库未初始化"))
+        .ok_or(backend_error("db", -7, "数据库未初始化"))
 }
 
 #[cfg(test)]
@@ -260,7 +260,7 @@ mod migration_tests {
 
 /// live 测试支持：从桌面应用已持久化的 SQLite 中读取已登录账号的 credential，
 /// 让 `cargo test -- --ignored` 无需手动复制 cookie 即可直接复用本机已登录态。
-#[cfg(test)]
+#[cfg(all(test, feature = "live-tests"))]
 pub(crate) mod testdb {
     use rusqlite::Connection;
     use std::path::PathBuf;

@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { fileURLToPath } from 'node:url';
 import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig({
@@ -19,12 +20,16 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
-    setupFiles: ['./src/test/setup.ts'],
+    // 用绝对路径：作为下游项目的子模块运行时，相对路径会被解析到上层项目的同名文件。
+    setupFiles: [fileURLToPath(new URL('./src/test/setup.ts', import.meta.url))],
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'text-summary', 'html', 'lcov'],
-      include: ['src/**/*.{ts,tsx}'],
+      // 按语法树把覆盖数据映射回源码：默认映射会把未映射的编译产物算到第 1 行，且会漏掉真实未执行的回调。
+      experimentalAstAwareRemapping: true,
+      reporter: ['text-summary', 'json', 'html', 'lcov'],
+      // 逻辑层：接口桥接、数据整理与本地保存（lib/、hooks/、AppContext）。界面组件不计入。
+      include: ['src/**/*.ts', 'src/AppContext.tsx'],
       exclude: [
         'src/**/*.d.ts',
         'src/**/*.{test,spec}.{ts,tsx}',
@@ -35,11 +40,12 @@ export default defineConfig({
         'src/lib/types.ts',
       ],
       all: true,
+      // 发布门禁：逻辑层行、语句、函数 100%，分支 95%；界面组件不计入。
       thresholds: {
-        statements: 95,
-        branches: 90,
-        functions: 95,
-        lines: 95,
+        statements: 100,
+        branches: 95,
+        functions: 100,
+        lines: 100,
       },
     },
   },

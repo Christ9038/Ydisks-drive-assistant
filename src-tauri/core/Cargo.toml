@@ -13,6 +13,10 @@ name = "ydisks_core"
 # 默认带 Tauri 装配层（命令、登录窗口、日志插件）；无界面的服务端用 `default-features = false` 只取业务核心。
 default = ["tauri"]
 tauri = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-log"]
+# 测试用：网盘 API 模拟服务（`http::mock`），把写死的网盘地址改发到本机。下游测试在 dev-dependencies 里开启。
+http-mock = ["tokio/net", "tokio/io-util"]
+# 连真实网盘的实测（`#[ignore]`）。默认不编译，不计入覆盖率；运行：cargo test --features live-tests -- --ignored
+live-tests = []
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
@@ -36,4 +40,5 @@ uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
 pretty_assertions = "1"
+tokio = { version = "1", features = ["net", "io-util"] }
 dirs = "5"

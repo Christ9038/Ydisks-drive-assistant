@@ -237,7 +237,7 @@ pub fn timestamp_ms() -> u128 {
 fn parse_http_method(method: &str, stage: &str) -> Result<Method, BackendClientError> {
     method
         .parse::<Method>()
-        .map_err(|error| backend_error(stage, -3, format!("HTTP 方法无效：{error}")))
+        .map_err(crate::error::fail_with(stage, -3, "HTTP 方法无效："))
 }
 
 /// 将 `"Name: Value"` 字符串列表解析为 [`HeaderMap`]，缺冒号或非法名称/值按 `stage` 构造错误。
@@ -252,9 +252,9 @@ fn parse_http_headers(headers: &[String], stage: &str) -> Result<HeaderMap, Back
             ));
         };
         let name = HeaderName::from_bytes(name.trim().as_bytes())
-            .map_err(|error| backend_error(stage, -3, format!("HTTP Header 名称无效：{error}")))?;
+            .map_err(crate::error::fail_with(stage, -3, "HTTP Header 名称无效："))?;
         let value = HeaderValue::from_str(value.trim_start())
-            .map_err(|error| backend_error(stage, -3, format!("HTTP Header 值无效：{error}")))?;
+            .map_err(crate::error::fail_with(stage, -3, "HTTP Header 值无效："))?;
         header_map.append(name, value);
     }
     Ok(header_map)
@@ -279,6 +279,42 @@ fn parse_json_response_text(
     })
 }
 
+/// 实际发出请求的网址：测试（或 `http-mock` 特性）下可被模拟服务改写，正式构建原样返回。
+fn outgoing_url(url: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(any(test, feature = "http-mock"))]
+    {
+        std::borrow::Cow::Owned(super::mock::route(url))
+    }
+    #[cfg(not(any(test, feature = "http-mock")))]
+    {
+        std::borrow::Cow::Borrowed(url)
+    }
+}
+
+/// 轮询网盘异步任务的间隔：测试里缩短到 1 毫秒，让超时路径也能很快测完。
+#[cfg(any(test, feature = "http-mock"))]
+pub fn poll_delay(_real: Duration) -> Duration {
+    Duration::from_millis(1)
+}
+
+/// 轮询网盘异步任务的间隔：正式构建用平台需要的真实间隔。
+#[cfg(not(any(test, feature = "http-mock")))]
+pub fn poll_delay(real: Duration) -> Duration {
+    real
+}
+
+/// 进程内缓存的作用域键：正式构建恒为空串；测试里是所在模拟服务的地址，让各个测试的缓存互不影响。
+pub(crate) fn request_scope() -> String {
+    #[cfg(any(test, feature = "http-mock"))]
+    {
+        super::mock::scope()
+    }
+    #[cfg(not(any(test, feature = "http-mock")))]
+    {
+        String::new()
+    }
+}
+
 /// 发送 HTTP 请求并把响应正文解析为 JSON 返回。
 ///
 /// `max_time` 为秒级超时；`response_label` 用于错误文案。失败状态码且正文为空时直接返回
@@ -293,7 +329,7 @@ pub async fn run_http_request(
     response_label: &str,
 ) -> Result<Value, BackendClientError> {
     let mut request = active_client()?
-        .request(parse_http_method(method, stage)?, url)
+        .request(parse_http_method(method, stage)?, outgoing_url(url).as_ref())
         .headers(parse_http_headers(headers, stage)?)
         .timeout(Duration::from_secs(max_time as u64));
     if let Some(body) = body {
@@ -302,12 +338,12 @@ pub async fn run_http_request(
     let response = request
         .send()
         .await
-        .map_err(|error| backend_error(stage, -7, format!("HTTP 请求失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -7, "HTTP 请求失败："))?;
     let status = response.status();
     let text = response
         .text()
         .await
-        .map_err(|error| backend_error(stage, -7, format!("读取 HTTP 响应失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -7, "读取 HTTP 响应失败："))?;
 
     if !status.is_success() && text.trim().is_empty() {
         return Err(backend_error(
@@ -332,7 +368,7 @@ pub async fn run_http_json_request<T: Serialize>(
     let body = body
         .map(|payload| {
             serde_json::to_vec(payload)
-                .map_err(|error| backend_error(stage, -5, format!("序列化请求失败：{error}")))
+                .map_err(crate::error::fail_with(stage, -5, "序列化请求失败："))
         })
         .transpose()?;
     run_http_request(method, url, headers, body, stage, max_time, "").await
@@ -349,23 +385,23 @@ pub async fn run_http_json_request_strict<T: Serialize>(
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
     let mut request = active_client()?
-        .request(parse_http_method(method, stage)?, url)
+        .request(parse_http_method(method, stage)?, outgoing_url(url).as_ref())
         .headers(parse_http_headers(headers, stage)?)
         .timeout(Duration::from_secs(max_time as u64));
     if let Some(payload) = body {
         let body = serde_json::to_vec(payload)
-            .map_err(|error| backend_error(stage, -5, format!("序列化请求失败：{error}")))?;
+            .map_err(crate::error::fail_with(stage, -5, "序列化请求失败："))?;
         request = request.body(body);
     }
     let response = request
         .send()
         .await
-        .map_err(|error| backend_error(stage, -7, format!("HTTP 请求失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -7, "HTTP 请求失败："))?;
     let status = response.status();
     let text = response
         .text()
         .await
-        .map_err(|error| backend_error(stage, -7, format!("读取 HTTP 响应失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -7, "读取 HTTP 响应失败："))?;
     if text.trim().is_empty() {
         if status.is_success() {
             return Ok(Value::Null);
@@ -395,17 +431,17 @@ pub async fn run_http_json_get_strict(
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
     let response = active_client()?
-        .get(url)
+        .get(outgoing_url(url).as_ref())
         .headers(parse_http_headers(headers, stage)?)
         .timeout(Duration::from_secs(max_time as u64))
         .send()
         .await
-        .map_err(|error| backend_error(stage, -7, format!("HTTP 请求失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -7, "HTTP 请求失败："))?;
     let status = response.status();
     let text = response
         .text()
         .await
-        .map_err(|error| backend_error(stage, -7, format!("读取 HTTP 响应失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -7, "读取 HTTP 响应失败："))?;
     let data = parse_json_response_text(&text, stage, "")?;
     if !status.is_success() {
         return Err(backend_error(

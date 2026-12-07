@@ -132,4 +132,15 @@ describe('useBatchEngine（Rust 引擎的展示层）', () => {
     unmount();
     expect(unlisten).toHaveBeenCalled();
   });
+
+  it('连不上引擎只记日志；通知引擎可用额度失败忽略', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    bridge.listenEngineEvents.mockRejectedValue(new Error('引擎未启动'));
+    bridge.engineSetAvailableShortLinks.mockRejectedValue(new Error('x'));
+    const { result } = renderHook(() => useBatchEngine(makeDeps()));
+    await waitFor(() => expect(warn).toHaveBeenCalledWith('连接转存引擎失败', expect.any(Error)));
+    expect(bridge.engineSetAvailableShortLinks).toHaveBeenCalledWith(7);
+    expect(result.current.batches).toEqual([]);
+    warn.mockRestore();
+  });
 });

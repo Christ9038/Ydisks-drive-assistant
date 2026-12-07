@@ -88,11 +88,20 @@ pub struct ApiEnvelope {
 /// 控制台地址：运行时的 `YDISKS_CONSOLE_API_BASE` 优先，其次编译时的同名变量；都没有时为空字符串。
 /// 代码里没有默认地址。
 pub fn console_api_base() -> String {
-    first_address([
+    let base = first_address([
         std::env::var("YDISKS_CONSOLE_API_BASE").ok().as_deref(),
         option_env!("YDISKS_CONSOLE_API_BASE"),
-    ])
+    ]);
+    // 测试里处在网盘模拟服务的作用域、又没配置地址时，用一个固定的假地址（同样会被改发到模拟服务）。
+    // 正式构建里作用域恒为空，不受影响。
+    if base.is_empty() && !crate::http::client::request_scope().is_empty() {
+        return MOCK_CONSOLE_BASE.to_string();
+    }
+    base
 }
+
+/// 测试用的控制台地址（只在网盘模拟服务的作用域里、且没有配置地址时使用）。
+pub const MOCK_CONSOLE_BASE: &str = "https://console.mock";
 
 /// 取第一个非空白的地址，去掉首尾空白与结尾斜杠。
 fn first_address(candidates: [Option<&str>; 2]) -> String {
@@ -162,7 +171,7 @@ pub async fn run_backend_json_request_with_timeout<T: Serialize>(
     let body = body
         .map(|payload| {
             serde_json::to_vec(payload)
-                .map_err(|error| backend_error(stage, -5, format!("序列化后台请求失败：{error}")))
+                .map_err(crate::error::fail_with(stage, -5, "序列化后台请求失败："))
         })
         .transpose()?;
     let response = run_http_request(
@@ -180,7 +189,7 @@ pub async fn run_backend_json_request_with_timeout<T: Serialize>(
     )
     .await?;
     let envelope = serde_json::from_value::<ApiEnvelope>(response)
-        .map_err(|error| backend_error(stage, -2, format!("解析后台响应失败：{error}")))?;
+        .map_err(crate::error::fail_with(stage, -2, "解析后台响应失败："))?;
 
     parse_api_success(envelope, stage)
 }

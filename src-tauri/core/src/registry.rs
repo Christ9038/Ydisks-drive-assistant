@@ -101,9 +101,7 @@ impl<S: CoreState + Clone + Send + Sync + 'static> Registry<S> {
                     let future = f(ctx, parsed);
                     Box::pin(async move {
                         let value = future.await?;
-                        serde_json::to_value(value).map_err(|e| {
-                            backend_error("invoke", -500, format!("序列化结果失败：{e}"))
-                        })
+                        serde_json::to_value(value).map_err(crate::error::fail_with("invoke", -500, "序列化结果失败："))
                     })
                 }
             }
@@ -348,7 +346,7 @@ fn register_accounts<S: CoreState + Clone + Send + Sync + 'static>(r: &mut S0<S>
     });
     cmd!(r, "import_legacy_accounts_command", |c, {json: String}| {
         let accounts: Vec<AccountRow> = serde_json::from_str(&json)
-            .map_err(|e| backend_error("db", -2, format!("解析迁移账号失败：{e}")))?;
+            .map_err(crate::error::fail_with("db", -2, "解析迁移账号失败："))?;
         with_connection(&c.state, "db", move |conn| {
             let mut count = 0u32;
             for account in &accounts {
@@ -602,5 +600,98 @@ mod tests {
             assert!(names.contains(&expected), "{expected}");
         }
         assert!(names.len() >= 45, "{}", names.len());
+    }
+
+    /// 同一个状态上依次调用多条命令。
+    struct App {
+        ctx: Ctx<Core>,
+        _dir: std::path::PathBuf,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let (ctx, dir) = ctx();
+            Self { ctx, _dir: dir }
+        }
+        async fn call(&self, name: &str, args: Value) -> Result<Value, BackendClientError> {
+            let ctx = Ctx { state: self.ctx.state.clone(), limiter: self.ctx.limiter.clone(), engine: self.ctx.engine.clone() };
+            Registry::<Core>::default().call(ctx, name, args).await
+        }
+        async fn ok(&self, name: &str, args: Value) -> Value {
+            let result = self.call(name, args).await;
+            assert!(result.is_ok(), "{name}: {:?}", result.as_ref().err());
+            result.unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn accounts_proxies_and_networks_round_trip() {
+        let app = App::new();
+        let account = |id: &str| json!({"account": {"id": id, "provider": "quark", "displayName": "夸克", "status": "connected", "loginName": "u", "purpose": "", "lastChecked": "-"}});
+        app.ok("upsert_provider_account_command", account("q1")).await;
+        // 保存凭证前先用它读一次夸克根目录与账号信息，确认可用。
+        let server = crate::http::mock::MockServer::start().await;
+        server.on("GET", "https://drive-pc.quark.cn/1/clouddrive/file/sort", json!({"status": 200, "data": {"list": []}}));
+        server.on("GET", "https://drive-pc.quark.cn/1/clouddrive/member", json!({"status": 200, "data": {"member_info": {"nickname": "小夸"}}}));
+        let saved = server.run(app.ok("save_provider_credential_command", json!({"accountId": "q1", "credential": " __pus=q "}))).await;
+        assert_eq!(json!("小夸"), saved["loginName"]);
+        let checked = server.run(app.ok("check_provider_login_command", json!({"accountId": "q1"}))).await;
+        assert_eq!(json!("小夸"), checked["loginName"]);
+        let listed = app.ok("list_provider_accounts_command", Value::Null).await;
+        // 凭证不出现在列表里，只给出“有没有”。
+        assert_eq!((json!("q1"), json!(true)), (listed[0]["id"].clone(), listed[0]["hasCredential"].clone()));
+        assert!(!listed.to_string().contains("__pus"));
+
+        app.ok("upsert_proxy_command", json!({"id": "p1", "name": "家里", "url": "http://user:pass@127.0.0.1:7890"})).await;
+        let proxies = app.ok("list_proxies_command", Value::Null).await;
+        assert!(!proxies.to_string().contains("pass@"), "代理密码不返回界面：{proxies}");
+        app.ok("set_account_network_command", json!({"accountId": "q1", "networkMode": "proxy", "proxyId": "p1"})).await;
+        assert_eq!(json!("p1"), app.ok("list_account_networks_command", Value::Null).await[0]["proxyId"]);
+        app.ok("delete_proxy_command", json!({"id": "p1"})).await;
+
+        app.ok("clear_provider_credential_command", json!({"id": "q1"})).await;
+        assert_eq!(json!(false), app.ok("list_provider_accounts_command", Value::Null).await[0]["hasCredential"]);
+        // 旧版账号导入。
+        let legacy = json!([{"id": "b1", "provider": "baidu", "displayName": "百度", "status": "connected", "loginName": "", "purpose": "", "lastChecked": "-"}]);
+        assert_eq!(json!(1), app.ok("import_legacy_accounts_command", json!({"json": legacy.to_string()})).await);
+        app.ok("delete_provider_account_command", json!({"id": "q1"})).await;
+        assert_eq!(1, app.ok("list_provider_accounts_command", Value::Null).await.as_array().unwrap().len());
+        // 不存在的账号不能检查登录态。
+        assert!(app.call("check_provider_login_command", json!({"accountId": "nope"})).await.unwrap_err().message.contains("账号不存在"));
+        assert_eq!("账号不存在", app.call("save_provider_credential_command", json!({"accountId": "nope", "credential": "c"})).await.unwrap_err().message);
+    }
+
+    #[tokio::test]
+    async fn settings_and_legacy_persistence_round_trip() {
+        let app = App::new();
+        let settings = app.ok("get_business_settings_command", Value::Null).await;
+        assert_eq!(json!(false), settings["hasApiKey"]);
+        let saved = app.ok("set_transfer_intervals_command", json!({"intervals": {"quark": 9, "baidu": 1, "xunlei": 5}})).await;
+        // 低于下限的按下限保存。
+        assert_eq!(json!(9), saved["quark"]);
+        assert!(saved["baidu"].as_u64().unwrap() >= 3);
+        let imported = app.ok("import_legacy_business_settings_command", json!({"apiKey": "sk-old", "intervals": {"quark": 6, "baidu": 6, "xunlei": 6}})).await;
+        assert_eq!((json!(true), json!(6)), (imported["hasApiKey"].clone(), imported["transferIntervals"]["quark"].clone()));
+        app.ok("clear_backend_api_key_command", Value::Null).await;
+        assert_eq!(json!(false), app.ok("get_business_settings_command", Value::Null).await["hasApiKey"]);
+        assert_eq!(401, app.call("configure_backend_api_key_command", json!({"apiKey": " "})).await.unwrap_err().code);
+
+        // 旧版前端直接保存批次 / 历史的命令。
+        let draft: crate::engine::model::BatchDraft = serde_json::from_value(json!({
+            "provider": "quark", "providerAccountId": "q1", "providerAccountName": "夸克", "ydisksAccountId": "", "ydisksAccountName": "",
+            "targetFolderRef": "0", "shortLinkTargets": [], "executable": 1, "waitingQuota": 0,
+            "resources": [{"id": "r1", "provider": "quark", "sourceUrl": "https://pan.quark.cn/s/a", "title": "a"}]
+        }))
+        .unwrap();
+        let batch = crate::engine::reducer::create_batch(&draft, &[]);
+        let row = serde_json::to_value(crate::engine::ports::batch_to_row(&batch)).unwrap();
+        app.ok("save_batch_command", json!({"batch": row})).await;
+        assert_eq!(1, app.ok("load_batches_command", Value::Null).await.as_array().unwrap().len());
+        let history = serde_json::to_value(crate::engine::ports::history_to_row(&crate::engine::reducer::batch_to_history(&batch, crate::engine::model::HistoryStatus::Success))).unwrap();
+        app.ok("save_history_command", json!({"history": history})).await;
+        app.ok("archive_batch_command", json!({"batchId": batch.id, "history": history})).await;
+        assert_eq!(json!([]), app.ok("load_batches_command", Value::Null).await);
+        assert_eq!(1, app.ok("load_history_command", Value::Null).await.as_array().unwrap().len());
+        app.ok("delete_batch_command", json!({"id": "missing"})).await;
     }
 }

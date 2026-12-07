@@ -126,4 +126,24 @@ describe('useCookieModal', () => {
     act(() => result.current.resetCookieModal());
     expect(result.current.cookieModalAccount).toBeUndefined();
   });
+
+  it('保存中不能关闭弹窗', async () => {
+    let finish: (v: { loginName: string; cookieCount: number; hasCredential: boolean }) => void = () => undefined;
+    const save = vi.fn(() => new Promise<{ loginName: string; cookieCount: number; hasCredential: boolean }>((r) => (finish = r)));
+    const { result } = renderHook(() => useCookieModal([account()], vi.fn(), save));
+    act(() => result.current.openCookieModal('a1'));
+    act(() => result.current.setCookieDraft('c=1'));
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = result.current.submitCookieModal();
+    });
+    expect(result.current.cookieSaving).toBe(true);
+    act(() => result.current.closeCookieModal());
+    expect(result.current.cookieModalAccount?.id).toBe('a1');
+    await act(async () => {
+      finish({ loginName: 'u', cookieCount: 1, hasCredential: true });
+      await pending;
+    });
+    expect(result.current.cookieModalAccount).toBeUndefined();
+  });
 });

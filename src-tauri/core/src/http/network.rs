@@ -101,7 +101,7 @@ pub fn active_client() -> Result<Client, BackendClientError> {
 pub fn client_for_proxy(url: &str) -> Result<Client, BackendClientError> {
     let mut clients = proxy_clients()
         .lock()
-        .map_err(|_| backend_error("network", -9, "代理客户端缓存已损坏"))?;
+        .map_err(crate::error::fail_plain("network", -9, "代理客户端缓存已损坏"))?;
     client_from_cache(&mut clients, url)
 }
 
@@ -114,12 +114,12 @@ fn client_from_cache(
         return Ok(client.clone());
     }
     let proxy = Proxy::all(url)
-        .map_err(|error| backend_error("network", -3, format!("代理地址无效：{error}")))?;
+        .map_err(crate::error::fail_with("network", -3, "代理地址无效："))?;
     let client = Client::builder()
         .proxy(proxy)
         .connect_timeout(PROXY_CONNECT_TIMEOUT)
         .build()
-        .map_err(|error| backend_error("network", -3, format!("创建代理客户端失败：{error}")))?;
+        .map_err(crate::error::fail_with("network", -3, "创建代理客户端失败："))?;
     clients.insert(url.to_string(), client.clone());
     Ok(client)
 }
@@ -131,13 +131,7 @@ pub fn parse_proxy_url(raw: &str) -> Result<String, BackendClientError> {
     if trimmed.is_empty() {
         return Err(backend_error("network", -3, "代理地址不能为空"));
     }
-    let url = Url::parse(trimmed).map_err(|_| {
-        backend_error(
-            "network",
-            -3,
-            "代理地址格式无效，应形如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
-        )
-    })?;
+    let url = Url::parse(trimmed).map_err(crate::error::fail_plain("network", -3, "代理地址格式无效，应形如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"))?;
     if !ALLOWED_SCHEMES.contains(&url.scheme()) {
         return Err(backend_error(
             "network",

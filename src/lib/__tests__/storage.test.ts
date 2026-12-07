@@ -77,3 +77,29 @@ describe('旧业务设置一次性迁移读取', () => {
     expect(localStorage.getItem('ydisks.transfer.intervals.v1')).toBeNull();
   });
 });
+
+describe('没有 window 或存储不可用', () => {
+  it('旧配置读取为空、清理为空操作；主题按跟随系统', () => {
+    vi.stubGlobal('window', undefined);
+    try {
+      expect(loadLegacyBusinessSettings()).toEqual({});
+      expect(() => clearLegacyBusinessSettings()).not.toThrow();
+      expect(loadStoredThemeMode()).toBe('system');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const original = Object.getOwnPropertyDescriptor(window, 'localStorage')!;
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get: () => {
+        throw new Error('存储被禁用');
+      },
+    });
+    try {
+      expect(loadLegacyBusinessSettings()).toEqual({});
+      expect(loadStoredThemeMode()).toBe('system');
+    } finally {
+      Object.defineProperty(window, 'localStorage', original);
+    }
+  });
+});

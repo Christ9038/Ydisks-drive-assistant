@@ -58,10 +58,8 @@ pub fn reduce_queue_item_update(
         .cloned()
         .map(|item| {
             if item.id == item_id {
-                match updater.take() {
-                    Some(update) => update(item),
-                    None => item,
-                }
+                // 同一批次里 ID 唯一，只会更新一次。
+                updater.take().map(|update| update(item.clone())).unwrap_or(item)
             } else {
                 item
             }

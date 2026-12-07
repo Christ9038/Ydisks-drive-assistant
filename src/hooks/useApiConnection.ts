@@ -91,7 +91,7 @@ export function useApiConnection(setToast: (toast: ToastState | null) => void): 
     setToast({ message: '正在检测后台连接...', tone: 'info' });
     await waitForNextPaint();
     try {
-      const quota = nextApiKey ? await configureBackendApiKey(nextApiKey) : await loadBackendQuota();
+      const quota = await (nextApiKey ? configureBackendApiKey(nextApiKey) : loadBackendQuota());
       setApiKey('');
       setHasApiKey(true);
       setApiConnectionStatus('connected');
