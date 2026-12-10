@@ -429,6 +429,11 @@ mod tests {
         let written = write_export_files(out.to_str().unwrap(), &result.files, pics.to_str().unwrap()).unwrap();
         assert_eq!(written, 2);
         assert!(out.join("Ydisks-虚拟商品-商品模板.csv").is_file() && out.join("Ydisks-虚拟商品-商品模板-图片.zip").is_file());
+        // 没有图片压缩包的纯 CSV 也能写
+        let plain_dir = temp_dir();
+        let plain = vec![ExportFile { file_name: "p.csv".into(), content: "x".into(), rows: 1, archive: None }];
+        assert_eq!(write_export_files(plain_dir.to_str().unwrap(), &plain, "").unwrap(), 1);
+        assert_eq!(fs::read_to_string(plain_dir.join("p.csv")).unwrap(), "x");
         // 再写一次：已有同名文件，整批拒绝，原文件不变
         let again = write_export_files(out.to_str().unwrap(), &result.files, pics.to_str().unwrap()).unwrap_err();
         assert!(again.contains("已有同名文件"));
