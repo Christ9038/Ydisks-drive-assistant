@@ -49,10 +49,18 @@ export interface XianyuExportOptions {
   fileStem: string;
 }
 
+/** 与某个 CSV 配套的图片压缩包；内容在保存时才读取。 */
+export interface ArchivePlan {
+  fileName: string;
+  entries: { zipPath: string; fileName: string }[];
+  bytes: number;
+}
+
 export interface ExportFile {
   fileName: string;
   content: string;
   rows: number;
+  archive?: ArchivePlan | null;
 }
 
 export interface XianyuExportResult {

@@ -28,7 +28,7 @@ import {
 } from './mappers';
 import { providerLabels } from './constants';
 import { toCommandOptions } from './xianyuExport';
-import type { ExportLink, XianyuExportOptions, XianyuExportResult } from './xianyuExport';
+import type { ArchivePlan, ExportLink, XianyuExportOptions, XianyuExportResult } from './xianyuExport';
 import type { ProviderAccount, ProviderKey, QueueItem, ShortLinkTarget } from '../types';
 import type {
   BatchDraft,
@@ -623,12 +623,23 @@ export const saveTextFile = async (fileName: string, content: string): Promise<s
   return null;
 };
 
-/** 生成闲鱼助手可导入的文件（纯计算，由 Rust 核心完成）。 */
+/**
+ * 生成闲鱼助手可导入的文件（由 Rust 核心完成）。
+ * 给了 `imageDir` 时，按标题到该文件夹里找同名图片并配套 ZIP（读本机文件，只在桌面端可用）。
+ */
 export const buildXianyuExport = async (
   links: ExportLink[],
   options: XianyuExportOptions,
+  imageDir = '',
 ): Promise<XianyuExportResult> => {
   try {
+    if (imageDir) {
+      return await invoke<XianyuExportResult>('build_xianyu_export_images_command', {
+        links,
+        options: toCommandOptions(options),
+        imageDir,
+      });
+    }
     return await invoke<XianyuExportResult>('build_xianyu_export_command', {
       links,
       options: toCommandOptions(options),
@@ -636,6 +647,43 @@ export const buildXianyuExport = async (
   } catch (error) {
     throw new Error(formatBackendError(error));
   }
+};
+
+/** 选择图片文件夹（系统对话框）；取消返回 null。 */
+export const pickImageFolder = async (): Promise<string | null> => {
+  try {
+    return (await invoke<string | null>('pick_image_folder_command')) ?? null;
+  } catch (error) {
+    throw new Error(formatBackendError(error));
+  }
+};
+
+/** 把导出结果里的一个图片压缩包读出来，返回 base64。 */
+export const readExportArchive = async (imageDir: string, entries: ArchivePlan['entries']): Promise<string> => {
+  try {
+    return await invoke<string>('read_export_archive_command', { imageDir, entries });
+  } catch (error) {
+    throw new Error(formatBackendError(error));
+  }
+};
+
+/** 保存二进制文件（内容为 base64）：桌面端弹出原生「另存为」，返回保存路径（取消返回 null）；其它环境走 `<a download>`。 */
+export const saveBinaryFile = async (fileName: string, dataBase64: string): Promise<string | null> => {
+  if (isTauriRuntime()) {
+    try {
+      return (await invoke<string | null>('save_binary_file_command', { fileName, dataBase64 })) ?? null;
+    } catch (error) {
+      throw new Error(formatBackendError(error));
+    }
+  }
+  const bytes = Uint8Array.from(atob(dataBase64), (ch) => ch.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
+  return null;
 };
 
 // === 代理池与账号网络方式 ===

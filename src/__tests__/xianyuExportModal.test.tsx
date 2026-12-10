@@ -4,10 +4,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 vi.mock('../lib/bridge', () => ({
   buildXianyuExport: vi.fn(),
   saveTextFile: vi.fn(),
+  saveBinaryFile: vi.fn(),
+  readExportArchive: vi.fn(),
+  pickImageFolder: vi.fn(),
   isTauriRuntime: vi.fn(() => true),
 }));
 
-import { buildXianyuExport, isTauriRuntime, saveTextFile } from '../lib/bridge';
+import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveTextFile } from '../lib/bridge';
 import { XianyuExportModal } from '../components/XianyuExportModal';
 import type { ExportLink, XianyuExportResult } from '../lib/xianyuExport';
 
@@ -23,6 +26,9 @@ beforeEach(() => {
   vi.mocked(buildXianyuExport).mockReset().mockResolvedValue(result());
   vi.mocked(saveTextFile).mockReset().mockResolvedValue('/tmp/x');
   vi.mocked(isTauriRuntime).mockReturnValue(true);
+  vi.mocked(pickImageFolder).mockReset().mockResolvedValue('/pics');
+  vi.mocked(readExportArchive).mockReset().mockResolvedValue('QUJD');
+  vi.mocked(saveBinaryFile).mockReset().mockResolvedValue('/tmp/a.zip');
 });
 
 describe('XianyuExportModal', () => {
@@ -161,5 +167,51 @@ describe('XianyuExportModal', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('dialog'));
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it('选择图片文件夹后带着文件夹重新生成，保存时把 CSV 和图片压缩包一起存', async () => {
+    const archive = { fileName: 'a-图片.zip', entries: [{ zipPath: 'images/001.jpg', fileName: 'A.jpg' }], bytes: 4 };
+    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: [{ fileName: 'a.csv', content: 'x', rows: 1, archive }, { fileName: 'b.csv', content: 'y', rows: 1, archive: null }], exported: 2 }));
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    expect(await screen.findByText('/pics')).toBeTruthy();
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[2]).toBe('/pics'));
+    expect(await screen.findByText(/按标题匹配到 1 张图片/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
+    expect(await screen.findByText('已保存 2 个文件')).toBeTruthy();
+    expect(readExportArchive).toHaveBeenCalledWith('/pics', archive.entries);
+    expect(saveBinaryFile).toHaveBeenCalledWith('a-图片.zip', 'QUJD');
+    // 清除后回到不带图片文件夹
+    fireEvent.click(screen.getByRole('button', { name: '清除' }));
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[2]).toBe(''));
+  });
+
+  it('取消图片文件夹选择不改变状态；选择出错时提示；取消压缩包保存时停止', async () => {
+    vi.mocked(pickImageFolder).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('对话框异常'));
+    const archive = { fileName: 'a-图片.zip', entries: [{ zipPath: 'images/001.jpg', fileName: 'A.jpg' }], bytes: 4 };
+    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: [{ fileName: 'a.csv', content: 'x', rows: 1, archive }, { fileName: 'b.csv', content: 'y', rows: 1, archive: null }] }));
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    await waitFor(() => expect(pickImageFolder).toHaveBeenCalledTimes(1));
+    expect(screen.getByText('未选择')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    expect(await screen.findByText('对话框异常')).toBeTruthy();
+    // 先成功选一次，再在保存压缩包时取消
+    vi.mocked(pickImageFolder).mockResolvedValueOnce('/pics');
+    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    await screen.findByText('/pics');
+    vi.mocked(saveBinaryFile).mockResolvedValueOnce(null);
+    await waitFor(() => expect((screen.getByRole('button', { name: '保存文件' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
+    expect(await screen.findByText(/已保存 0 个文件，还剩 2 个未保存/)).toBeTruthy();
+  });
+
+  it('不在桌面端时不能选择图片文件夹', async () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(false);
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    expect((screen.getByRole('button', { name: '选择文件夹' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
