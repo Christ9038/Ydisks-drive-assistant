@@ -225,15 +225,18 @@ pub async fn list_short_links(
     query: &ShortLinkQuery,
 ) -> Result<ShortLinkPage, BackendClientError> {
     let channel_id = path_id(channel_id, "short_links")?;
-    let mut params = QuerySerializer::new(String::new());
-    params.append_pair("limit", &query.limit.unwrap_or(PAGE_LIMIT).clamp(1, PAGE_LIMIT).to_string());
-    params.append_pair("sort_by", "created_at").append_pair("sort_order", "desc");
-    for (key, value) in [("cursor", &query.cursor), ("keyword", &query.keyword), ("account_id", &query.account_id)] {
-        if let Some(value) = value.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-            params.append_pair(key, value);
+    // 查询串在这个块里拼完：序列化器不是 Send，不能跨 await 持有。
+    let path = {
+        let mut params = QuerySerializer::new(String::new());
+        params.append_pair("limit", &query.limit.unwrap_or(PAGE_LIMIT).clamp(1, PAGE_LIMIT).to_string());
+        params.append_pair("sort_by", "created_at").append_pair("sort_order", "desc");
+        for (key, value) in [("cursor", &query.cursor), ("keyword", &query.keyword), ("account_id", &query.account_id)] {
+            if let Some(value) = value.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+                params.append_pair(key, value);
+            }
         }
-    }
-    let path = format!("/api/v1/assets/channels/{channel_id}/links?{}", params.finish());
+        format!("/api/v1/assets/channels/{channel_id}/links?{}", params.finish())
+    };
     parse(get_backend_json(auth, &path, "short_links").await?, "short_links")
 }
 
