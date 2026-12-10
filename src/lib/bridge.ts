@@ -27,6 +27,8 @@ import {
   historyToRow,
 } from './mappers';
 import { providerLabels } from './constants';
+import { toCommandOptions } from './xianyuExport';
+import type { ExportLink, XianyuExportOptions, XianyuExportResult } from './xianyuExport';
 import type { ProviderAccount, ProviderKey, QueueItem, ShortLinkTarget } from '../types';
 import type {
   BatchDraft,
@@ -586,19 +588,32 @@ export const openConsole = async (): Promise<void> => {
 export const downloadHistoryCsv = async (history: HistoryRecord): Promise<string | null> => {
   const content = `﻿${buildHistoryCsv(history)}`;
   const fileName = `Ydisks-转存结果-${history.createdAt.replace(/[^\d]/g, '').slice(0, 12) || 'history'}.csv`;
+  return saveTextFile(fileName, content);
+};
+
+/** 按扩展名决定浏览器下载时的 MIME 类型。 */
+const mimeForFileName = (fileName: string): string => {
+  const ext = fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase();
+  if (ext === 'txt') return 'text/plain;charset=utf-8';
+  if (ext === 'json') return 'application/json;charset=utf-8';
+  return 'text/csv;charset=utf-8';
+};
+
+/**
+ * 保存文本文件：桌面端弹出原生「另存为」，返回保存路径（用户取消返回 null）；
+ * 其它环境退回 `<a download>`，返回 null。
+ */
+export const saveTextFile = async (fileName: string, content: string): Promise<string | null> => {
   if (isTauriRuntime()) {
     try {
-      const savedPath = await invoke<string | null>('save_text_file_command', {
-        fileName,
-        content,
-      });
+      const savedPath = await invoke<string | null>('save_text_file_command', { fileName, content });
       return savedPath ?? null;
     } catch (error) {
       throw new Error(formatBackendError(error));
     }
   }
 
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+  const blob = new Blob([content], { type: mimeForFileName(fileName) });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -606,6 +621,21 @@ export const downloadHistoryCsv = async (history: HistoryRecord): Promise<string
   link.click();
   URL.revokeObjectURL(url);
   return null;
+};
+
+/** 生成闲鱼助手可导入的文件（纯计算，由 Rust 核心完成）。 */
+export const buildXianyuExport = async (
+  links: ExportLink[],
+  options: XianyuExportOptions,
+): Promise<XianyuExportResult> => {
+  try {
+    return await invoke<XianyuExportResult>('build_xianyu_export_command', {
+      links,
+      options: toCommandOptions(options),
+    });
+  } catch (error) {
+    throw new Error(formatBackendError(error));
+  }
 };
 
 // === 代理池与账号网络方式 ===

@@ -30,6 +30,7 @@ pub mod db;
 pub mod engine;
 pub mod error;
 pub mod events;
+pub mod export;
 pub mod http;
 pub mod import;
 #[cfg(feature = "tauri")]
