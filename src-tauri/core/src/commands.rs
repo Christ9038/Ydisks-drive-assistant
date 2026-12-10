@@ -96,6 +96,7 @@ fn save_filter_for(file_name: &str) -> (&'static str, &'static str) {
     match file_name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
         Some("txt") => ("文本", "txt"),
         Some("json") => ("JSON", "json"),
+        Some("svg") => ("SVG 图片", "svg"),
         _ => ("CSV", "csv"),
     }
 }
@@ -256,6 +257,7 @@ mod tests {
     fn save_filter_follows_file_extension() {
         assert_eq!(super::save_filter_for("a.TXT"), ("文本", "txt"));
         assert_eq!(super::save_filter_for("backup.json"), ("JSON", "json"));
+        assert_eq!(super::save_filter_for("二维码.SVG"), ("SVG 图片", "svg"));
         assert_eq!(super::save_filter_for("x.csv"), ("CSV", "csv"));
         assert_eq!(super::save_filter_for("noext"), ("CSV", "csv"));
     }
