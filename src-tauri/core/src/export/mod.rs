@@ -2,3 +2,6 @@
 
 pub mod images;
 pub mod xianyu;
+
+#[cfg(test)]
+mod regression_tests;
