@@ -528,13 +528,17 @@ mod tests {
         }]);
         let result = call(
             "build_xianyu_export_command",
-            json!({"links": links, "options": {"target": "card_batch"}}),
+            json!({"links": links, "options": {"target": "card_batch", "linkSource": "short:闲鱼"}}),
         )
         .await
         .unwrap();
         assert_eq!(result["exported"], 1);
-        assert_eq!(result["files"][0]["fileName"], "Ydisks-闲鱼助手-卡密组.csv");
+        assert_eq!(result["files"][0]["fileName"], "Ydisks-虚拟商品-卡密组.csv");
         assert!(result["files"][0]["content"].as_str().unwrap().contains("https://t.y/1"));
+        // 不指定渠道时用原始分享链接，不会在渠道之间随便取一条短链
+        let plain = call("build_xianyu_export_command", json!({"links": links, "options": {"target": "card_batch"}})).await.unwrap();
+        assert!(plain["files"][0]["content"].as_str().unwrap().contains("https://pan.baidu.com/s/1"));
+        assert!(!plain["files"][0]["content"].as_str().unwrap().contains("https://t.y/1"));
         let error = call("build_xianyu_export_command", json!({"links": [], "options": {}}))
             .await
             .unwrap_err();
