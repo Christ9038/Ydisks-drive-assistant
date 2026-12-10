@@ -19,6 +19,7 @@ http-mock = ["tokio/net", "tokio/io-util"]
 live-tests = []
 
 [dependencies]
+base64 = "0.23.1"
 chrono = { version = "0.4", features = ["serde"] }
 cookie = "0.18"
 log = "0.4"
@@ -37,6 +38,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v7"] }
+zip = { version = "9.9.0", default-features = false }
 
 [dev-dependencies]
 pretty_assertions = "1"

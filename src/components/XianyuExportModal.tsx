@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { XCircle } from 'lucide-react';
 
-import { buildXianyuExport, isTauriRuntime, saveTextFile } from '../lib/bridge';
+import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveTextFile } from '../lib/bridge';
 import {
   DELIVERY_TEMPLATE_EXAMPLE,
   XIANYU_TARGETS,
@@ -28,6 +28,8 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  // 商品图片文件夹：按标题找同名图片，打成 ZIP 与 CSV 一起导出。
+  const [imageDir, setImageDir] = useState('');
   // 正在按最新选项重新生成：这段时间里手里的 result 是旧配置，不能保存。
   const [building, setBuilding] = useState(true);
   // 已经保存过的文件名：取消或失败后再点保存只写剩下的。
@@ -42,12 +44,12 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   useEffect(() => {
     let alive = true;
     setBuilding(true);
-    buildXianyuExport(links, options).then(
+    buildXianyuExport(links, options, info.needsProduct ? imageDir : '').then(
       (next) => { if (alive) { setResult(next); setError(''); setBuilding(false); setSavedNames([]); } },
       (failure: Error) => { if (alive) { setResult(null); setError(failure.message); setBuilding(false); } },
     );
     return () => { alive = false; };
-  }, [links, options]);
+  }, [links, options, imageDir, info.needsProduct]);
 
   const pending = result?.files.filter((file) => !savedNames.includes(file.fileName)) ?? [];
 
@@ -62,6 +64,11 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
         const path = await saveTextFile(file.fileName, file.content);
         // 桌面端用户取消某个文件的保存对话框时停止；浏览器下载返回 null 也算已保存。
         if (path === null && desktop) break;
+        // 配套的图片压缩包：保存时才读取图片。
+        if (file.archive) {
+          const archivePath = await saveBinaryFile(file.archive.fileName, await readExportArchive(imageDir, file.archive.entries));
+          if (archivePath === null && desktop) break;
+        }
         done.push(file.fileName);
         // 浏览器连续触发多个下载容易被拦截，错开一点时间。
         if (!desktop && done.length < pending.length) await new Promise((resolve) => setTimeout(resolve, 300));
@@ -74,6 +81,15 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
       setSaving(false);
       const left = result.files.length - all.length;
       setNotice(left === 0 ? `已保存 ${all.length} 个文件` : `已保存 ${all.length} 个文件，还剩 ${left} 个未保存，可再点“保存剩余文件”`);
+    }
+  };
+
+  const chooseImageDir = async () => {
+    try {
+      const dir = await pickImageFolder();
+      if (dir) setImageDir(dir);
+    } catch (failure) {
+      setError((failure as Error).message);
     }
   };
 
@@ -115,7 +131,15 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
           <div className="xianyu-export-grid">
             <Field label="价格（元）" value={options.price} onChange={(value) => set('price', value)} />
             <Field label="库存（留空按 99）" value={options.stock} onChange={(value) => set('stock', value)} />
-            <Field label="商品图片地址" value={options.imageUrl} onChange={(value) => set('imageUrl', value)} wide />
+            <Field label="公共图片地址（没有同名图片的商品使用）" value={options.imageUrl} onChange={(value) => set('imageUrl', value)} wide />
+            <div className="field wide-field">
+              <span>商品图片文件夹（图片文件名 = 商品标题，如「标题.jpg」）</span>
+              <div className="action-row">
+                <button className="ghost-button compact" type="button" disabled={!isTauriRuntime()} onClick={chooseImageDir}>选择文件夹</button>
+                {imageDir ? <button className="ghost-button compact" type="button" onClick={() => setImageDir('')}>清除</button> : null}
+                <span className="modal-hint">{imageDir || '未选择'}</span>
+              </div>
+            </div>
             <Field label="闲鱼助手发货模板 ID" value={options.deliveryTemplateId} onChange={(value) => set('deliveryTemplateId', value)} />
             {options.target === 'listing' ? (
               <Field label="闲鱼账号 ID（可留空）" value={options.accountId} onChange={(value) => set('accountId', value)} />
@@ -149,6 +173,11 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
         {result?.warnings.map((warning) => (
           <Callout key={warning} tone="warning" title="请留意">{warning}</Callout>
         ))}
+        {result?.files.some((file) => file.archive) ? (
+          <p className="modal-hint">
+            按标题匹配到 {result.files.reduce((sum, file) => sum + (file.archive?.entries.length ?? 0), 0)} 张图片，保存时每个 CSV 会配一个图片压缩包，导入时一起上传。
+          </p>
+        ) : null}
         {result ? (
           <p className="modal-hint">
             将导出 {result.exported} 条，生成 {result.files.length} 个文件

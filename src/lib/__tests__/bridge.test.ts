@@ -56,6 +56,9 @@ import {
   openConsole,
   downloadHistoryCsv,
   saveTextFile,
+  saveBinaryFile,
+  pickImageFolder,
+  readExportArchive,
   buildXianyuExport,
 } from '../bridge';
 import { defaultXianyuOptions } from '../xianyuExport';
@@ -738,9 +741,58 @@ describe('buildXianyuExport', () => {
       options: expect.objectContaining({ target: 'product_template', price: undefined, contentTemplate: expect.any(String), fileStem: 'stem', stock: undefined }),
     });
   });
+  it('给了图片文件夹时走带图片的命令', async () => {
+    const result = { files: [], exported: 0, skipped: [], warnings: [] };
+    vi.mocked(invoke).mockResolvedValueOnce(result);
+    await expect(buildXianyuExport(links, defaultXianyuOptions('s'), '/pics')).resolves.toBe(result);
+    expect(invoke).toHaveBeenCalledWith('build_xianyu_export_images_command', expect.objectContaining({ imageDir: '/pics', links }));
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'export', message: '无法读取图片文件夹' });
+    await expect(buildXianyuExport(links, defaultXianyuOptions('s'), '/pics')).rejects.toThrow('无法读取图片文件夹');
+  });
   it('错误归一化', async () => {
     vi.mocked(invoke).mockRejectedValueOnce({ stage: 'export', message: '请选择导出目标' });
     await expect(buildXianyuExport(links, defaultXianyuOptions('s'))).rejects.toThrow('export: 请选择导出目标');
+  });
+});
+
+describe('图片文件夹与压缩包', () => {
+  it('pickImageFolder：返回路径、取消返回 null、错误归一化', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce('/pics');
+    await expect(pickImageFolder()).resolves.toBe('/pics');
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await expect(pickImageFolder()).resolves.toBeNull();
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'dialog', message: '对话框异常' });
+    await expect(pickImageFolder()).rejects.toThrow('对话框异常');
+  });
+  it('readExportArchive：按文件夹与条目读取 base64', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce('QUJD');
+    const entries = [{ zipPath: 'images/001.jpg', fileName: 'a.jpg' }];
+    await expect(readExportArchive('/pics', entries)).resolves.toBe('QUJD');
+    expect(invoke).toHaveBeenCalledWith('read_export_archive_command', { imageDir: '/pics', entries });
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'export', message: '图片超过 10 MiB' });
+    await expect(readExportArchive('/pics', entries)).rejects.toThrow('图片超过 10 MiB');
+  });
+  it('saveBinaryFile：桌面端走原生保存，取消返回 null，错误归一化', async () => {
+    setRuntime(true);
+    vi.mocked(invoke).mockResolvedValueOnce('/tmp/a.zip');
+    await expect(saveBinaryFile('a.zip', 'QUJD')).resolves.toBe('/tmp/a.zip');
+    expect(invoke).toHaveBeenCalledWith('save_binary_file_command', { fileName: 'a.zip', dataBase64: 'QUJD' });
+    vi.mocked(invoke).mockResolvedValueOnce(null);
+    await expect(saveBinaryFile('a.zip', 'QUJD')).resolves.toBeNull();
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'save_file', message: '写入文件失败' });
+    await expect(saveBinaryFile('a.zip', 'QUJD')).rejects.toThrow('写入文件失败');
+  });
+  it('saveBinaryFile：浏览器里把 base64 还原成二进制再下载', async () => {
+    const blobs: Blob[] = [];
+    Object.defineProperty(URL, 'createObjectURL', { value: (blob: Blob) => { blobs.push(blob); return 'blob:fake'; }, configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    const anchor = { click: vi.fn(), href: '', download: '' } as unknown as HTMLAnchorElement;
+    const createEl = vi.spyOn(document, 'createElement').mockReturnValue(anchor);
+    await expect(saveBinaryFile('a.zip', 'QUJD')).resolves.toBeNull();
+    createEl.mockRestore();
+    expect(anchor.download).toBe('a.zip');
+    expect(blobs[0].type).toBe('application/zip');
+    expect(blobs[0].size).toBe(3);
   });
 });
 

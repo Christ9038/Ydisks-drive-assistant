@@ -145,6 +145,69 @@ pub async fn save_text_file_command(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// 选择图片文件夹（系统对话框），取消时返回 `None`。用于导出到闲鱼助手时按标题匹配商品图片。
+#[tauri::command]
+pub async fn pick_image_folder_command(app: AppHandle) -> Result<Option<String>, BackendClientError> {
+    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|e| backend_error("dialog", -2, format!("选择文件夹对话框异常：{e}")))?;
+    Ok(picked.and_then(|path| path.into_path().ok()).map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// 导出到闲鱼助手并按标题匹配本机图片文件夹里的同名图片（读本机文件，所以不放进可移植注册表）。
+#[tauri::command]
+pub async fn build_xianyu_export_images_command(
+    links: Vec<crate::export::xianyu::ExportLink>,
+    options: crate::export::xianyu::XianyuExportOptions,
+    image_dir: String,
+) -> Result<crate::export::xianyu::XianyuExportResult, BackendClientError> {
+    tauri::async_runtime::spawn_blocking(move || crate::export::images::build_export_from_dir(&links, &options, &image_dir))
+        .await
+        .map_err(|e| backend_error("export", -2, format!("导出任务异常：{e}")))?
+        .map_err(|message| backend_error("export", -400, message))
+}
+
+/// 把导出结果里的一个图片压缩包读出来（base64），文件名由核心在图片文件夹里重新解析。
+#[tauri::command]
+pub async fn read_export_archive_command(
+    image_dir: String,
+    entries: Vec<crate::export::images::ArchiveEntry>,
+) -> Result<String, BackendClientError> {
+    tauri::async_runtime::spawn_blocking(move || crate::export::images::build_archive_base64(&image_dir, &entries))
+        .await
+        .map_err(|e| backend_error("export", -2, format!("打包任务异常：{e}")))?
+        .map_err(|message| backend_error("export", -400, message))
+}
+
+/// 弹出原生「另存为」对话框保存二进制文件（内容为 base64）；返回保存路径，用户取消返回 `None`。
+#[tauri::command]
+pub async fn save_binary_file_command(
+    app: AppHandle,
+    file_name: String,
+    data_base64: String,
+) -> Result<Option<String>, BackendClientError> {
+    use base64::Engine;
+    let file_name = file_name.trim().to_string();
+    if file_name.is_empty() {
+        return Err(backend_error("save_file", -1, "文件名不能为空"));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| backend_error("save_file", -5, format!("文件内容无效：{e}")))?;
+    let ext = file_name.rsplit('.').next().unwrap_or("zip").to_ascii_lowercase();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_file_name(&file_name).add_filter("文件", &[ext.as_str()]).blocking_save_file()
+    })
+    .await
+    .map_err(|e| backend_error("save_file", -2, format!("保存对话框异常：{e}")))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| backend_error("save_file", -3, format!("无效的保存路径：{e}")))?;
+    std::fs::write(&path, bytes).map_err(|e| backend_error("save_file", -4, format!("写入文件失败：{e}")))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// 打开应用日志目录（即 tauri-plugin-log 的 `LogDir` 目标所在目录）。
 ///
 /// 通过 `app_log_dir()` 解析路径并确保其存在，再调用系统文件管理器打开。
@@ -191,6 +254,10 @@ mod tests {
             "open_provider_login_window_command",
             "capture_provider_login_command",
             "save_text_file_command",
+            "save_binary_file_command",
+            "pick_image_folder_command",
+            "build_xianyu_export_images_command",
+            "read_export_archive_command",
             "open_log_dir_command",
         ] {
             assert!(

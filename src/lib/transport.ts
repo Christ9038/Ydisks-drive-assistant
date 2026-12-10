@@ -16,6 +16,10 @@ export const NATIVE_COMMANDS: ReadonlySet<string> = new Set([
   'close_xunlei_review_window_command',
   'capture_provider_login_command',
   'save_text_file_command',
+  'save_binary_file_command',
+  'pick_image_folder_command',
+  'build_xianyu_export_images_command',
+  'read_export_archive_command',
   'open_log_dir_command',
   'open_console_command',
 ]);
