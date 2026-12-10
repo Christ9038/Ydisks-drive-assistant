@@ -40,16 +40,6 @@ pub enum XianyuTarget {
     Listing,
 }
 
-/// 渠道短链。
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportShortLink {
-    /// 渠道名称。
-    pub channel_name: String,
-    /// 短链地址。
-    pub short_url: String,
-}
-
 /// 待导出的一条资源。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,9 +53,6 @@ pub struct ExportLink {
     /// 提取码；为空时从分享链接的查询参数里取。
     #[serde(default)]
     pub passcode: Option<String>,
-    /// 各渠道短链。
-    #[serde(default)]
-    pub short_links: Vec<ExportShortLink>,
 }
 
 /// 导出选项。
@@ -74,9 +61,6 @@ pub struct ExportLink {
 pub struct XianyuExportOptions {
     /// 导出目标。
     pub target: Option<XianyuTarget>,
-    /// 链接来源：`original`（默认）或 `short:<渠道名>`。短链按渠道区分，不会在渠道之间随便挑一条。
-    #[serde(default)]
-    pub link_source: Option<String>,
     /// 发货文案模板（仅卡密组使用），变量 `{title}` `{url}` `{code}` `{provider}`。
     #[serde(default)]
     pub content_template: Option<String>,
@@ -141,22 +125,6 @@ pub struct XianyuExportResult {
     pub warnings: Vec<String>,
 }
 
-/// 链接来源。
-enum LinkSource {
-    Original,
-    Channel(String),
-}
-
-fn parse_link_source(raw: Option<&str>) -> Result<LinkSource, String> {
-    match raw.map(str::trim).filter(|value| !value.is_empty()) {
-        None | Some("original") => Ok(LinkSource::Original),
-        Some(other) => match other.strip_prefix("short:") {
-            Some(name) if !name.trim().is_empty() => Ok(LinkSource::Channel(name.trim().to_string())),
-            _ => Err(format!("链接来源无效：{other}")),
-        },
-    }
-}
-
 fn provider_label(provider: Provider) -> &'static str {
     match provider {
         Provider::Quark => "夸克网盘",
@@ -179,25 +147,6 @@ pub fn extract_code(link: &ExportLink) -> String {
                 .map(|(_, value)| value.trim().to_string())
         })
         .unwrap_or_default()
-}
-
-/// 按链接来源选出要交付给买家的地址；选不出时返回原因。
-fn pick_url(link: &ExportLink, source: &LinkSource) -> Result<String, String> {
-    let original = link.share_url.trim();
-    let picked = match source {
-        LinkSource::Original => (!original.is_empty()).then_some(original),
-        LinkSource::Channel(name) => {
-            let found = link
-                .short_links
-                .iter()
-                .find(|short| short.channel_name.trim() == name && !short.short_url.trim().is_empty());
-            match found {
-                Some(short) => Some(short.short_url.trim()),
-                None => return Err(format!("没有渠道「{name}」的短链")),
-            }
-        }
-    };
-    picked.map(str::to_string).ok_or_else(|| "没有可用的链接".to_string())
 }
 
 /// 渲染发货文案：替换 `{title}` `{url}` `{code}` `{provider}`；没有提取码时去掉含 `{code}` 的整行。
@@ -313,7 +262,6 @@ pub fn build_xianyu_export_with_images(
     images: Option<&[ImageFile]>,
 ) -> Result<XianyuExportResult, String> {
     let target = options.target.ok_or_else(|| "请选择导出目标".to_string())?;
-    let source = parse_link_source(options.link_source.as_deref())?;
     let stem = safe_stem(options.file_stem.as_deref());
     let template = options
         .content_template
@@ -340,13 +288,11 @@ pub fn build_xianyu_export_with_images(
     let mut without_code = 0usize;
 
     for link in links {
-        let url = match pick_url(link, &source) {
-            Ok(url) => url,
-            Err(reason) => {
-                skipped.push(SkippedLink { title: link.title.clone(), reason });
-                continue;
-            }
-        };
+        let url = link.share_url.trim().to_string();
+        if url.is_empty() {
+            skipped.push(SkippedLink { title: link.title.clone(), reason: "没有可用的链接".to_string() });
+            continue;
+        }
         let title = link.title.trim();
         if title.is_empty() {
             skipped.push(SkippedLink { title: String::new(), reason: "标题为空".to_string() });
@@ -523,19 +469,12 @@ pub fn build_xianyu_export_with_images(
 mod tests {
     use super::*;
 
-    fn link(title: &str, provider: Provider, url: &str, shorts: &[(&str, &str)]) -> ExportLink {
+    fn link(title: &str, provider: Provider, url: &str) -> ExportLink {
         ExportLink {
             title: title.to_string(),
             provider,
             share_url: url.to_string(),
             passcode: None,
-            short_links: shorts
-                .iter()
-                .map(|(name, short)| ExportShortLink {
-                    channel_name: (*name).to_string(),
-                    short_url: (*short).to_string(),
-                })
-                .collect(),
         }
     }
 
@@ -546,8 +485,8 @@ mod tests {
     #[test]
     fn card_batch_renders_text_cards_byte_for_byte() {
         let links = vec![
-            link("资源A", Provider::Baidu, "https://pan.baidu.com/s/1abc?pwd=k9x2", &[]),
-            link("资源B", Provider::Quark, "https://pan.quark.cn/s/xyz", &[("闲鱼", "https://t.ydisks.com/aa")]),
+            link("资源A", Provider::Baidu, "https://pan.baidu.com/s/1abc?pwd=k9x2"),
+            link("资源B", Provider::Quark, "https://pan.quark.cn/s/xyz"),
         ];
         let result = build_xianyu_export(&links, &opts(XianyuTarget::CardBatch)).unwrap();
         assert_eq!((result.exported, result.files.len(), result.skipped.len()), (2, 1, 0));
@@ -566,10 +505,10 @@ mod tests {
         let mut options = opts(XianyuTarget::CardBatch);
         options.content_template = Some("{provider} {title} {url} {code} {x} {".to_string());
         let links = vec![
-            link("甲", Provider::Quark, "https://a", &[]),
-            link("乙", Provider::Baidu, "https://b", &[]),
-            link("丙", Provider::Xunlei, "https://c", &[]),
-            link("丁", Provider::Unknown, "https://d", &[]),
+            link("甲", Provider::Quark, "https://a"),
+            link("乙", Provider::Baidu, "https://b"),
+            link("丙", Provider::Xunlei, "https://c"),
+            link("丁", Provider::Unknown, "https://d"),
         ];
         let result = build_xianyu_export(&links, &options).unwrap();
         let content = &result.files[0].content;
@@ -600,9 +539,9 @@ mod tests {
         options.image_url = Some("https://img/1.jpg".to_string());
         options.stock = Some(5);
         options.postage_mode = Some("free".to_string());
-        let mut with_code = link("夸克\"精选\"", Provider::Quark, "https://pan.quark.cn/s/q1", &[]);
+        let mut with_code = link("夸克\"精选\"", Provider::Quark, "https://pan.quark.cn/s/q1");
         with_code.passcode = Some(" ab12 ".to_string());
-        let links = vec![with_code, link("=SUM(1)", Provider::Quark, "https://pan.quark.cn/s/q2", &[])];
+        let links = vec![with_code, link("=SUM(1)", Provider::Quark, "https://pan.quark.cn/s/q2")];
         let result = build_xianyu_export(&links, &options).unwrap();
         let expected = "\u{feff}模板名称,标题,描述,价格,库存,邮费模式,图片,付款发货启用,付款发货内容,变量.link,变量.code\r\n\
             \"夸克\"\"精选\"\"\",\"夸克\"\"精选\"\"\",\"\",\"9.90\",\"5\",\"free\",\"https://img/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/q1\",\"ab12\"\r\n\
@@ -619,7 +558,7 @@ mod tests {
     fn listing_uses_defaults_and_warns_about_missing_fields() {
         let mut options = opts(XianyuTarget::Listing);
         options.account_id = Some("acc-1".to_string());
-        let links = vec![link("资源", Provider::Xunlei, "https://pan.xunlei.com/s/x", &[])];
+        let links = vec![link("资源", Provider::Xunlei, "https://pan.xunlei.com/s/x")];
         let result = build_xianyu_export(&links, &options).unwrap();
         assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-批量铺货.csv");
         assert!(result.files[0].content.contains(
@@ -632,7 +571,7 @@ mod tests {
     #[test]
     fn files_are_split_by_target_limit() {
         let links: Vec<ExportLink> = (0..120)
-            .map(|index| link(&format!("资源{index}"), Provider::Quark, &format!("https://pan.quark.cn/s/{index}"), &[]))
+            .map(|index| link(&format!("资源{index}"), Provider::Quark, &format!("https://pan.quark.cn/s/{index}")))
             .collect();
         let mut options = opts(XianyuTarget::Listing);
         options.file_stem = Some("a/b:c".to_string());
@@ -648,16 +587,13 @@ mod tests {
     }
 
     #[test]
-    fn link_sources_and_skipped_entries() {
-        let both = link("A", Provider::Quark, "https://orig/a", &[("渠道1", "https://s/1"), ("渠道2", " ")]);
-        let none = link("B", Provider::Quark, " ", &[]);
-        let untitled = link("  ", Provider::Quark, "https://orig/c", &[]);
-        let only_orig = link("D", Provider::Quark, "https://orig/d", &[("渠道1", "")]);
-        let links = vec![both, none, untitled, only_orig];
-
-        let mut options = opts(XianyuTarget::ProductTemplate);
-        options.link_source = Some("original".to_string());
-        let result = build_xianyu_export(&links, &options).unwrap();
+    fn untitled_and_linkless_entries_are_skipped() {
+        let links = vec![
+            link("A", Provider::Quark, "https://orig/a"),
+            link("B", Provider::Quark, " "),
+            link("  ", Provider::Quark, "https://orig/c"),
+        ];
+        let result = build_xianyu_export(&links, &opts(XianyuTarget::ProductTemplate)).unwrap();
         assert!(result.files[0].content.contains("\"https://orig/a\""));
         assert_eq!(
             result.skipped,
@@ -666,37 +602,19 @@ mod tests {
                 SkippedLink { title: String::new(), reason: "标题为空".into() },
             ]
         );
-
-        // 不再有「优先短链」：短链按渠道区分，旧的取值现在是无效来源
-        options.link_source = Some("prefer_short".to_string());
-        assert!(build_xianyu_export(&links, &options).unwrap_err().starts_with("链接来源无效"));
-
-        options.link_source = Some("short: 渠道1 ".to_string());
-        let result = build_xianyu_export(&links, &options).unwrap();
-        assert_eq!(result.exported, 1);
-        assert!(result.skipped.iter().any(|s| s.title == "D" && s.reason == "没有渠道「渠道1」的短链"));
-        assert!(result.skipped.iter().any(|s| s.title == "B" && s.reason == "没有渠道「渠道1」的短链"));
     }
 
     #[test]
-    fn invalid_options_are_errors() {
+    fn missing_target_is_an_error_and_empty_input_yields_no_files() {
         let error = build_xianyu_export(&[], &XianyuExportOptions::default()).unwrap_err();
         assert_eq!(error, "请选择导出目标");
-        for bad in ["short:", "short:  ", "nope", "prefer_short"] {
-            let mut options = opts(XianyuTarget::CardBatch);
-            options.link_source = Some(bad.to_string());
-            assert!(build_xianyu_export(&[], &options).unwrap_err().starts_with("链接来源无效"));
-        }
-        // 空白链接来源按默认处理；没有数据时得到零个文件
-        let mut options = opts(XianyuTarget::CardBatch);
-        options.link_source = Some("  ".to_string());
-        let result = build_xianyu_export(&[], &options).unwrap();
+        let result = build_xianyu_export(&[], &opts(XianyuTarget::CardBatch)).unwrap();
         assert_eq!((result.files.len(), result.exported), (0, 0));
     }
 
     #[test]
     fn extract_code_prefers_passcode_then_query() {
-        let mut entry = link("t", Provider::Baidu, "https://pan.baidu.com/s/1?pwd=abcd", &[]);
+        let mut entry = link("t", Provider::Baidu, "https://pan.baidu.com/s/1?pwd=abcd");
         assert_eq!(extract_code(&entry), "abcd");
         entry.share_url = "https://x/s/1?password=zz99".to_string();
         assert_eq!(extract_code(&entry), "zz99");
@@ -724,7 +642,7 @@ mod tests {
     #[test]
     fn long_titles_are_truncated_by_characters() {
         let title = "长".repeat(300);
-        let links = vec![link(&title, Provider::Quark, "https://a", &[])];
+        let links = vec![link(&title, Provider::Quark, "https://a")];
         let result = build_xianyu_export(&links, &opts(XianyuTarget::ProductTemplate)).unwrap();
         let line = result.files[0].content.lines().nth(1).unwrap().to_string();
         let first = format!("\"{}\"", "长".repeat(100));
@@ -744,14 +662,14 @@ mod tests {
         // 超过 450 张：商品模板每片最多 300 行，同时每个 ZIP 最多 450 张
         let titles: Vec<String> = (0..460).map(|n| format!("t{n}")).collect();
         let images: Vec<ImageFile> = titles.iter().map(|t| synthetic(&format!("{t}.jpg"), 10)).collect();
-        let links: Vec<ExportLink> = titles.iter().map(|t| link(t, Provider::Quark, "https://a", &[])).collect();
+        let links: Vec<ExportLink> = titles.iter().map(|t| link(t, Provider::Quark, "https://a")).collect();
         let mut options = opts(XianyuTarget::ProductTemplate);
         options.price = Some("1".into());
         let result = build_xianyu_export_with_images(&links, &options, Some(&images)).unwrap();
         assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![300, 160]);
         // 大图：每张 30 MiB，一个 ZIP 最多放两张
         let big: Vec<ImageFile> = (0..3).map(|n| synthetic(&format!("g{n}.png"), 30 << 20)).collect();
-        let links: Vec<ExportLink> = (0..3).map(|n| link(&format!("g{n}"), Provider::Quark, "https://a", &[])).collect();
+        let links: Vec<ExportLink> = (0..3).map(|n| link(&format!("g{n}"), Provider::Quark, "https://a")).collect();
         let result = build_xianyu_export_with_images(&links, &options, Some(&big)).unwrap();
         assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![2, 1]);
         assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-商品模板-1.csv");

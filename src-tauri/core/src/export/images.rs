@@ -260,7 +260,7 @@ pub fn build_archive_base64(dir: &str, entries: &[ArchiveEntry]) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::xianyu::{ExportShortLink, XianyuTarget};
+    use crate::export::xianyu::XianyuTarget;
     use crate::types::Provider;
     use std::io::Read;
 
@@ -280,7 +280,6 @@ mod tests {
             provider: Provider::Quark,
             share_url: format!("https://pan.quark.cn/s/{title}"),
             passcode: None,
-            short_links: Vec::<ExportShortLink>::new(),
         }
     }
 

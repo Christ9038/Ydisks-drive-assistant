@@ -1,6 +1,6 @@
 //! 导出为虚拟商品弹窗：选择目标与默认值，预览结果，保存文件。
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { XCircle } from 'lucide-react';
 
 import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveExportFiles, saveTextFile } from '../lib/bridge';
@@ -8,10 +8,7 @@ import {
   DELIVERY_TEMPLATE_EXAMPLE,
   XIANYU_TARGETS,
   FOLDER_SAVE_THRESHOLD,
-  channelOfSource,
-  collectChannelNames,
   defaultXianyuOptions,
-  isChannelSource,
   parseStock,
 } from '../lib/xianyuExport';
 import type { ExportLink, XianyuExportOptions, XianyuExportResult } from '../lib/xianyuExport';
@@ -38,7 +35,6 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   const [savedNames, setSavedNames] = useState<string[]>([]);
 
   const info = XIANYU_TARGETS.find((target) => target.value === options.target) ?? XIANYU_TARGETS[0];
-  const channels = useMemo(() => collectChannelNames(links), [links]);
   const set = <K extends keyof XianyuExportOptions>(key: K, value: XianyuExportOptions[K]) =>
     setOptions((current) => ({ ...current, [key]: value }));
 
@@ -132,25 +128,7 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
             options={XIANYU_TARGETS.map((target) => ({ value: target.value, label: target.label }))}
             onChange={(value) => set('target', value as XianyuExportOptions['target'])}
           />
-          <SelectField
-            label="链接类型"
-            value={isChannelSource(options.linkSource) ? 'short' : 'original'}
-            options={[
-              { value: 'original', label: '原始分享链接' },
-              ...(channels.length > 0 ? [{ value: 'short', label: '短链（按渠道）' }] : []),
-            ]}
-            onChange={(value) => set('linkSource', value === 'short' ? `short:${channels[0]}` : 'original')}
-          />
-          {isChannelSource(options.linkSource) ? (
-            <SelectField
-              label="短链渠道"
-              value={channelOfSource(options.linkSource)}
-              options={channels.map((name) => ({ value: name, label: name }))}
-              onChange={(value) => set('linkSource', `short:${value}`)}
-            />
-          ) : null}
         </div>
-        {channels.length === 0 ? <p className="modal-hint">这批记录没有短链（转存时没有选择渠道），只能导出原始分享链接。</p> : null}
         <p className="modal-hint">保存后，到虚拟商品管理工具的「{info.where}」里上传文件。</p>
 
         {info.needsProduct ? (

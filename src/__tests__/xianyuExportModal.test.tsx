@@ -16,7 +16,7 @@ import { XianyuExportModal } from '../components/XianyuExportModal';
 import type { ExportLink, XianyuExportResult } from '../lib/xianyuExport';
 
 const links: ExportLink[] = [
-  { title: 'A', provider: 'quark', shareUrl: 'https://pan/a', shortLinks: [{ channelName: '闲鱼', shortUrl: 'https://t/a' }] },
+  { title: 'A', provider: 'quark', shareUrl: 'https://pan/a' },
 ];
 const result = (patch: Partial<XianyuExportResult> = {}): XianyuExportResult => ({
   files: [{ fileName: 'a.csv', content: 'x', rows: 1 }, { fileName: 'b.csv', content: 'y', rows: 1 }],
@@ -120,19 +120,16 @@ describe('XianyuExportModal', () => {
     render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
     await screen.findByText(/将导出 2 条/);
     expect(screen.getByText('价格（元）')).toBeTruthy();
-    const [target, source] = screen.getAllByRole('combobox');
+    const [target] = screen.getAllByRole('combobox');
     fireEvent.change(target, { target: { value: 'listing' } });
     expect(await screen.findByText('账号 ID（可留空）')).toBeTruthy();
     fireEvent.change(target, { target: { value: 'card_batch' } });
     expect(await screen.findByText(/发货文案模板/)).toBeTruthy();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '{url}' } });
-    // 选「短链」后才出现渠道下拉；渠道来自这批链接实际有的短链，不会替用户在渠道之间挑
-    fireEvent.change(source, { target: { value: 'short' } });
-    expect(screen.getByText('短链渠道')).toBeTruthy();
-    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ target: 'card_batch', contentTemplate: '{url}', linkSource: 'short:闲鱼' }));
-    fireEvent.change(source, { target: { value: 'original' } });
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ target: 'card_batch', contentTemplate: '{url}' }));
+    // 导出的都是原始分享链接，没有链接类型 / 渠道选项
+    expect(screen.queryByText('链接类型')).toBeNull();
     expect(screen.queryByText('短链渠道')).toBeNull();
-    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ linkSource: 'original' }));
   });
 
   it('商品字段可编辑，库存非整数时提示并不传，可复制发货模板示例', async () => {
@@ -219,24 +216,6 @@ describe('XianyuExportModal', () => {
     render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
     await screen.findByText(/将导出 2 条/);
     expect((screen.getByRole('button', { name: '选择文件夹' }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('多个渠道时可切换渠道；没有任何短链时只能导出原始分享链接并给出说明', async () => {
-    const two: ExportLink[] = [
-      { title: 'A', provider: 'quark', shareUrl: 'u', shortLinks: [{ channelName: '甲', shortUrl: 's1' }, { channelName: '乙', shortUrl: 's2' }] },
-    ];
-    const { unmount } = render(<XianyuExportModal links={two} fileStem="stem" onClose={() => {}} />);
-    await screen.findByText(/将导出 2 条/);
-    const [, kind] = screen.getAllByRole('combobox');
-    fireEvent.change(kind, { target: { value: 'short' } });
-    const [, , channel] = screen.getAllByRole('combobox');
-    fireEvent.change(channel, { target: { value: '乙' } });
-    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ linkSource: 'short:乙' }));
-    unmount();
-    const none: ExportLink[] = [{ title: 'A', provider: 'quark', shareUrl: 'u', shortLinks: [] }];
-    render(<XianyuExportModal links={none} fileStem="stem" onClose={() => {}} />);
-    expect(await screen.findByText(/这批记录没有短链/)).toBeTruthy();
-    expect(screen.queryByRole('option', { name: '短链（按渠道）' })).toBeNull();
   });
 
   it('连续修改选项只在停下后重新生成一次', async () => {

@@ -14,7 +14,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use super::images::{build_archive, build_export_from_dir, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES};
-use super::xianyu::{ExportLink, ExportShortLink, XianyuExportOptions, XianyuExportResult, XianyuTarget};
+use super::xianyu::{ExportLink, XianyuExportOptions, XianyuExportResult, XianyuTarget};
 use crate::types::Provider;
 
 fn folder(tag: &str) -> PathBuf {
@@ -29,7 +29,6 @@ fn link(title: &str, url: &str, code: Option<&str>) -> ExportLink {
         provider: Provider::Quark,
         share_url: url.into(),
         passcode: code.map(Into::into),
-        short_links: Vec::<ExportShortLink>::new(),
     }
 }
 
