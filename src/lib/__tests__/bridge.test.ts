@@ -735,7 +735,7 @@ describe('buildXianyuExport', () => {
     await expect(buildXianyuExport(links, defaultXianyuOptions('stem'))).resolves.toBe(result);
     expect(invoke).toHaveBeenCalledWith('build_xianyu_export_command', {
       links,
-      options: expect.objectContaining({ target: 'product_template', price: undefined, contentTemplate: expect.any(String), fileStem: 'stem', stock: 99 }),
+      options: expect.objectContaining({ target: 'product_template', price: undefined, contentTemplate: expect.any(String), fileStem: 'stem', stock: undefined }),
     });
   });
   it('错误归一化', async () => {

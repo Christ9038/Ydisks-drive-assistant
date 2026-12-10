@@ -5,6 +5,7 @@ import {
   collectChannelNames,
   defaultXianyuOptions,
   linkSourceOptions,
+  parseStock,
   queueItemsToExportLinks,
   toCommandOptions,
 } from '../xianyuExport';
@@ -54,6 +55,15 @@ describe('渠道与选项', () => {
     expect(toCommandOptions(options)).toMatchObject({
       target: 'product_template', price: '9.9', imageUrl: undefined, deliveryTemplateId: '7', accountId: undefined, fileStem: 'stem',
     });
+  });
+
+  it('库存只接受非负整数，卡密组不传库存', () => {
+    expect(['5', ' 12 ', '0'].map(parseStock)).toEqual([5, 12, 0]);
+    expect(['', 'abc', '-1', '1.5', '99件'].map(parseStock)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    const base = { ...defaultXianyuOptions('s'), stock: '7' };
+    expect(toCommandOptions(base).stock).toBe(7);
+    expect(toCommandOptions({ ...base, stock: 'x' }).stock).toBeUndefined();
+    expect(toCommandOptions({ ...base, target: 'card_batch' }).stock).toBeUndefined();
   });
 
   it('三个目标都登记了导入位置', () => {

@@ -40,7 +40,8 @@ export interface XianyuExportOptions {
   linkSource: string;
   contentTemplate: string;
   price: string;
-  stock: number;
+  /** 库存输入框的原文；留空或不是整数时不传，由核心用默认值 99。 */
+  stock: string;
   postageMode: string;
   imageUrl: string;
   deliveryTemplateId: string;
@@ -71,7 +72,7 @@ export const defaultXianyuOptions = (fileStem: string): XianyuExportOptions => (
   linkSource: 'prefer_short',
   contentTemplate: DEFAULT_CONTENT_TEMPLATE,
   price: '',
-  stock: 99,
+  stock: '',
   postageMode: 'none',
   imageUrl: '',
   deliveryTemplateId: '',
@@ -117,13 +118,16 @@ export const linkSourceOptions = (channels: string[]): { value: string; label: s
 /** 空字符串转为 undefined，便于 Rust 端按「未填写」处理。 */
 const blank = (value: string): string | undefined => (value.trim() ? value.trim() : undefined);
 
-/** 前端选项 → 命令参数。 */
+/** 库存：只接受非负整数，其余返回 undefined。 */
+export const parseStock = (text: string): number | undefined => (/^\d+$/.test(text.trim()) ? Number.parseInt(text.trim(), 10) : undefined);
+
+/** 前端选项 → 命令参数；卡密组没有库存，不传。 */
 export const toCommandOptions = (options: XianyuExportOptions) => ({
   target: options.target,
   linkSource: options.linkSource,
   contentTemplate: blank(options.contentTemplate),
   price: blank(options.price),
-  stock: options.stock,
+  stock: XIANYU_TARGETS.find((target) => target.value === options.target)?.needsProduct ? parseStock(options.stock) : undefined,
   postageMode: blank(options.postageMode),
   imageUrl: blank(options.imageUrl),
   deliveryTemplateId: blank(options.deliveryTemplateId),

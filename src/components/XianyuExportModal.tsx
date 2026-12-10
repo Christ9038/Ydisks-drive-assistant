@@ -10,21 +10,28 @@ import {
   collectChannelNames,
   defaultXianyuOptions,
   linkSourceOptions,
+  parseStock,
 } from '../lib/xianyuExport';
 import type { ExportLink, XianyuExportOptions, XianyuExportResult } from '../lib/xianyuExport';
 import { Callout, Field, SelectField } from './ui';
 
 /** 导出到闲鱼助手：`links` 为已选出的成功条目，`fileStem` 为文件名前缀。 */
-export function XianyuExportModal({ links, fileStem, onClose }: {
+export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   links: ExportLink[];
   fileStem: string;
   onClose: () => void;
 }) {
+  // 打开时取一份快照：父组件重新渲染（引擎事件）不会让预览和实际保存的内容变化。
+  const [links] = useState(initialLinks);
   const [options, setOptions] = useState<XianyuExportOptions>(() => defaultXianyuOptions(fileStem));
   const [result, setResult] = useState<XianyuExportResult | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  // 正在按最新选项重新生成：这段时间里手里的 result 是旧配置，不能保存。
+  const [building, setBuilding] = useState(true);
+  // 已经保存过的文件名：取消或失败后再点保存只写剩下的。
+  const [savedNames, setSavedNames] = useState<string[]>([]);
 
   const info = XIANYU_TARGETS.find((target) => target.value === options.target) ?? XIANYU_TARGETS[0];
   const channels = useMemo(() => collectChannelNames(links), [links]);
@@ -34,30 +41,39 @@ export function XianyuExportModal({ links, fileStem, onClose }: {
   // 选项变化后重新生成预览（纯计算，很快）。
   useEffect(() => {
     let alive = true;
+    setBuilding(true);
     buildXianyuExport(links, options).then(
-      (next) => { if (alive) { setResult(next); setError(''); } },
-      (failure: Error) => { if (alive) { setResult(null); setError(failure.message); } },
+      (next) => { if (alive) { setResult(next); setError(''); setBuilding(false); setSavedNames([]); } },
+      (failure: Error) => { if (alive) { setResult(null); setError(failure.message); setBuilding(false); } },
     );
     return () => { alive = false; };
   }, [links, options]);
 
+  const pending = result?.files.filter((file) => !savedNames.includes(file.fileName)) ?? [];
+
   const save = async () => {
-    if (!result || result.files.length === 0) return;
+    if (!result || building || pending.length === 0) return;
     setSaving(true);
     setNotice('');
+    const desktop = isTauriRuntime();
+    const done: string[] = [];
     try {
-      let saved = 0;
-      for (const file of result.files) {
+      for (const file of pending) {
         const path = await saveTextFile(file.fileName, file.content);
-        // 桌面端用户取消某个文件的保存对话框时，停止后续文件。
-        if (path === null && isTauriRuntime()) break;
-        saved += 1;
+        // 桌面端用户取消某个文件的保存对话框时停止；浏览器下载返回 null 也算已保存。
+        if (path === null && desktop) break;
+        done.push(file.fileName);
+        // 浏览器连续触发多个下载容易被拦截，错开一点时间。
+        if (!desktop && done.length < pending.length) await new Promise((resolve) => setTimeout(resolve, 300));
       }
-      setNotice(`已保存 ${saved} / ${result.files.length} 个文件`);
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
+      const all = [...savedNames, ...done];
+      setSavedNames(all);
       setSaving(false);
+      const left = result.files.length - all.length;
+      setNotice(left === 0 ? `已保存 ${all.length} 个文件` : `已保存 ${all.length} 个文件，还剩 ${left} 个未保存，可再点“保存剩余文件”`);
     }
   };
 
@@ -98,7 +114,7 @@ export function XianyuExportModal({ links, fileStem, onClose }: {
         {info.needsProduct ? (
           <div className="xianyu-export-grid">
             <Field label="价格（元）" value={options.price} onChange={(value) => set('price', value)} />
-            <Field label="库存" value={String(options.stock)} onChange={(value) => set('stock', Math.max(0, Number.parseInt(value, 10) || 0))} />
+            <Field label="库存（留空按 99）" value={options.stock} onChange={(value) => set('stock', value)} />
             <Field label="商品图片地址" value={options.imageUrl} onChange={(value) => set('imageUrl', value)} wide />
             <Field label="闲鱼助手发货模板 ID" value={options.deliveryTemplateId} onChange={(value) => set('deliveryTemplateId', value)} />
             {options.target === 'listing' ? (
@@ -123,6 +139,12 @@ export function XianyuExportModal({ links, fileStem, onClose }: {
           </p>
         ) : null}
 
+        {info.needsProduct && options.stock.trim() !== '' && parseStock(options.stock) === undefined ? (
+          <Callout tone="warning" title="库存不是整数">将按默认值 99 导出。</Callout>
+        ) : null}
+        {result && result.files.length > 1 && !isTauriRuntime() ? (
+          <p className="modal-hint">会连续下载 {result.files.length} 个文件，若浏览器提示“阻止多个下载”，请选择允许。</p>
+        ) : null}
         {error ? <Callout tone="danger" title="无法生成文件">{error}</Callout> : null}
         {result?.warnings.map((warning) => (
           <Callout key={warning} tone="warning" title="请留意">{warning}</Callout>
@@ -139,10 +161,10 @@ export function XianyuExportModal({ links, fileStem, onClose }: {
           <button
             className="primary-button"
             type="button"
-            disabled={saving || !result || result.files.length === 0}
+            disabled={saving || building || !result || pending.length === 0}
             onClick={save}
           >
-            保存文件
+            {savedNames.length > 0 ? `保存剩余文件（${pending.length}）` : '保存文件'}
           </button>
           <button className="ghost-button" type="button" onClick={onClose}>关闭</button>
         </div>
