@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::backend::client::{get_backend_json, get_backend_json_with_timeout, BackendAuth};
+use crate::backend::short_links::{list_channels, ChannelItem};
 use crate::error::BackendClientError;
 use crate::http::client::{as_string, as_u32};
 use crate::types::{
@@ -49,17 +50,12 @@ fn parse_accounts(data: &Value) -> Vec<BackendAccountOption> {
         .collect()
 }
 
-/// 解析渠道列表：跳过 `id`/`name` 为空的项。
-fn parse_channels(data: &Value) -> Vec<BackendChannelOption> {
-    data.get("items")
-        .and_then(Value::as_array)
+/// 渠道列表转成下拉选项：跳过 `id`/`name` 为空的项。
+fn channel_options(items: Vec<ChannelItem>) -> Vec<BackendChannelOption> {
+    items
         .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let id = as_string(item.get("id"));
-            let name = as_string(item.get("name"));
-            (!id.is_empty() && !name.is_empty()).then_some(BackendChannelOption { id, name })
-        })
+        .filter(|item| !item.id.is_empty() && !item.name.is_empty())
+        .map(|item| BackendChannelOption { id: item.id, name: item.name })
         .collect()
 }
 
@@ -94,14 +90,8 @@ pub async fn fetch_backend_assets(
         )
         .await?,
     );
-    let channels = parse_channels(
-        &get_backend_json(
-            auth,
-            "/api/v1/assets/channels?page=1&page_size=200",
-            "channels",
-        )
-        .await?,
-    );
+    // 后台每页最多给 100 个渠道，翻页取全。
+    let channels = channel_options(list_channels(auth).await?);
     let domains = parse_domains(
         &get_backend_json(auth, "/api/v1/assets/domains/available", "domains").await?,
     );
@@ -154,11 +144,13 @@ mod tests {
                 { "id": "", "name": "无效账号" }
             ]
         }));
-        let channels = parse_channels(&serde_json::json!({
-            "items": [
-                { "id": "channel-1", "name": "小红书" }
-            ]
-        }));
+        let channels = channel_options(
+            serde_json::from_value(serde_json::json!([
+                { "id": "channel-1", "name": "小红书" },
+                { "id": "", "name": "无效渠道" }
+            ]))
+            .unwrap(),
+        );
         let domains = parse_domains(&serde_json::json!({
             "items": [
                 { "domain_name": "t.ydisks.cn", "status": "ACTIVE" }
