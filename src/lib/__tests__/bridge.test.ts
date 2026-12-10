@@ -55,7 +55,10 @@ import {
   openLogDir,
   openConsole,
   downloadHistoryCsv,
+  saveTextFile,
+  buildXianyuExport,
 } from '../bridge';
+import { defaultXianyuOptions } from '../xianyuExport';
 import { accountToRow, batchToRow, historyToRow } from '../mappers';
 import type { ProviderAccount, QueueItem, ShortLinkTarget } from '../../types';
 import type { BatchRecord, HistoryRecord } from '../types';
@@ -696,6 +699,48 @@ describe('downloadHistoryCsv', () => {
     vi.mocked(invoke).mockResolvedValueOnce('/path/to/file.csv');
     await downloadHistoryCsv({ ...historyRecord, createdAt: '' });
     expect(invoke).toHaveBeenCalledWith('save_text_file_command', expect.objectContaining({ fileName: 'Ydisks-转存结果-history.csv' }));
+  });
+});
+
+describe('saveTextFile', () => {
+  const browserSave = async (fileName: string) => {
+    const blobs: Blob[] = [];
+    Object.defineProperty(URL, 'createObjectURL', { value: (blob: Blob) => { blobs.push(blob); return 'blob:fake'; }, configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    const anchor = { click: vi.fn(), href: '', download: '' } as unknown as HTMLAnchorElement;
+    const createEl = vi.spyOn(document, 'createElement').mockReturnValue(anchor);
+    await expect(saveTextFile(fileName, 'x')).resolves.toBeNull();
+    createEl.mockRestore();
+    expect(anchor.download).toBe(fileName);
+    return blobs[0].type;
+  };
+  it('浏览器下载的 MIME 跟随扩展名', async () => {
+    expect(await browserSave('a.txt')).toBe('text/plain;charset=utf-8');
+    expect(await browserSave('a.JSON')).toBe('application/json;charset=utf-8');
+    expect(await browserSave('a.csv')).toBe('text/csv;charset=utf-8');
+  });
+  it('桌面端把文件名与内容交给原生保存', async () => {
+    setRuntime(true);
+    vi.mocked(invoke).mockResolvedValueOnce('/tmp/a.txt');
+    await expect(saveTextFile('a.txt', 'x')).resolves.toBe('/tmp/a.txt');
+    expect(invoke).toHaveBeenCalledWith('save_text_file_command', { fileName: 'a.txt', content: 'x' });
+  });
+});
+
+describe('buildXianyuExport', () => {
+  const links = [{ title: 'A', provider: 'quark' as const, shareUrl: 'https://pan.quark.cn/s/a', shortLinks: [] }];
+  it('把空字符串选项转成未填写后调用核心命令', async () => {
+    const result = { files: [], exported: 0, skipped: [], warnings: [] };
+    vi.mocked(invoke).mockResolvedValueOnce(result);
+    await expect(buildXianyuExport(links, defaultXianyuOptions('stem'))).resolves.toBe(result);
+    expect(invoke).toHaveBeenCalledWith('build_xianyu_export_command', {
+      links,
+      options: expect.objectContaining({ target: 'product_template', price: undefined, contentTemplate: expect.any(String), fileStem: 'stem', stock: 99 }),
+    });
+  });
+  it('错误归一化', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'export', message: '请选择导出目标' });
+    await expect(buildXianyuExport(links, defaultXianyuOptions('s'))).rejects.toThrow('export: 请选择导出目标');
   });
 });
 

@@ -21,7 +21,7 @@ const anything = (): unknown => new Proxy([] as unknown[], { get: (t, k) => (k i
 
 const fns = Object.entries(bridge as unknown as Record<string, unknown>).filter((entry): entry is [string, Fn] => typeof entry[1] === 'function');
 // 不经命令的工具函数与浏览器专用路径，由 bridge.test.ts 单独测。
-const SKIP = new Set(['isTauriRuntime', 'waitForNextPaint', 'listenEngineEvents', 'openConsole', 'downloadHistoryCsv']);
+const SKIP = new Set(['isTauriRuntime', 'waitForNextPaint', 'listenEngineEvents', 'openConsole', 'downloadHistoryCsv', 'saveTextFile', 'buildXianyuExport']);
 const call = (fn: Fn) => fn(anything(), anything(), anything(), anything());
 
 afterEach(() => {

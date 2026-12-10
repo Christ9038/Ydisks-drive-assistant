@@ -110,6 +110,15 @@ describe('HistoryPage', () => {
     expect(screen.queryByText('运行日志')).toBeNull();
   });
 
+  it('详情页可打开并关闭「导出到闲鱼助手」弹窗', async () => {
+    render(<HistoryPage accounts={[account()]} histories={[historyRecord()]} onExport={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看' }));
+    fireEvent.click(screen.getByRole('button', { name: /导出到闲鱼助手/ }));
+    expect(screen.getByRole('dialog', { name: '导出到闲鱼助手' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('dialog'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('详情返回列表', () => {
     render(<HistoryPage accounts={[account()]} histories={[historyRecord()]} onExport={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: '查看' }));

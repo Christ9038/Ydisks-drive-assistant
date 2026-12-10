@@ -14,6 +14,7 @@
 .folder-picker-window,
 .cookie-modal-window,
 .confirm-modal-window,
+.xianyu-export-window,
 .xunlei-qr-window {
   display: grid;
   gap: var(--space-4);
@@ -43,6 +44,22 @@
 
 .confirm-modal-window {
   width: min(440px, 100%);
+}
+
+.xianyu-export-window {
+  width: min(640px, 100%);
+  max-height: min(760px, calc(100vh - 56px));
+  overflow: auto;
+}
+
+.xianyu-export-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.xianyu-export-grid .wide-field {
+  grid-column: 1 / -1;
 }
 
 .xunlei-qr-window {

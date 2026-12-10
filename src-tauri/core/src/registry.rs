@@ -28,6 +28,7 @@ use crate::db::{
 use crate::engine::model::BatchDraft;
 use crate::engine::ports::{backend_auth, transfer_account_share};
 use crate::engine::BatchEngine;
+use crate::export::xianyu::{build_xianyu_export, ExportLink, XianyuExportOptions};
 use crate::error::{backend_error, BackendClientError};
 use crate::http::network::with_network;
 use crate::import::parser::{calculate_quota_plan, parse_import_csv, parse_import_text};
@@ -147,6 +148,7 @@ impl<S: CoreState + Clone + Send + Sync + 'static> Registry<S> {
         register_accounts(&mut r);
         register_settings(&mut r);
         register_persistence(&mut r);
+        register_export(&mut r);
         r
     }
 }
@@ -195,6 +197,12 @@ fn register_import<S: CoreState + Clone + Send + Sync + 'static>(r: &mut S0<S>) 
     });
     cmd!(r, "preview_quota", |_c, {valid_items: u32, selected_channels: u32, max_links: u32, used_links: u32}| {
         Ok::<_, BackendClientError>(calculate_quota_plan(valid_items, selected_channels, max_links, used_links))
+    });
+}
+
+fn register_export<S: CoreState + Clone + Send + Sync + 'static>(r: &mut S0<S>) {
+    cmd!(r, "build_xianyu_export_command", |_c, {links: Vec<ExportLink>, options: XianyuExportOptions}| {
+        build_xianyu_export(&links, &options).map_err(|message| backend_error("export", -400, message))
     });
 }
 
@@ -509,6 +517,28 @@ mod tests {
             ),
             (Some(0), Some(10), Some(0))
         );
+    }
+
+    #[tokio::test]
+    async fn xianyu_export_command_builds_files_and_reports_bad_options() {
+        let links = json!([{
+            "title": "资源A", "provider": "baidu",
+            "shareUrl": "https://pan.baidu.com/s/1?pwd=ab12",
+            "shortLinks": [{"channelName": "闲鱼", "shortUrl": "https://t.y/1"}]
+        }]);
+        let result = call(
+            "build_xianyu_export_command",
+            json!({"links": links, "options": {"target": "card_batch"}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["exported"], 1);
+        assert_eq!(result["files"][0]["fileName"], "Ydisks-闲鱼助手-卡密组.csv");
+        assert!(result["files"][0]["content"].as_str().unwrap().contains("https://t.y/1"));
+        let error = call("build_xianyu_export_command", json!({"links": [], "options": {}}))
+            .await
+            .unwrap_err();
+        assert_eq!((error.stage.as_str(), error.code), ("export", -400));
     }
 
     #[tokio::test]

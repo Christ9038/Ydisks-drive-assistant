@@ -91,6 +91,15 @@ pub async fn capture_provider_login_command(
     Ok(summary)
 }
 
+/// 按文件扩展名给出保存对话框的类型过滤器（名称、扩展名），未知扩展名按 CSV 处理。
+fn save_filter_for(file_name: &str) -> (&'static str, &'static str) {
+    match file_name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
+        Some("txt") => ("文本", "txt"),
+        Some("json") => ("JSON", "json"),
+        _ => ("CSV", "csv"),
+    }
+}
+
 /// 弹出原生「另存为」对话框，让用户选择保存位置后写入文本内容。
 ///
 /// 用于历史记录导出 CSV：避免浏览器 `<a download>` 静默落到下载目录、
@@ -106,6 +115,9 @@ pub async fn save_text_file_command(
         return Err(backend_error("save_file", -1, "文件名不能为空"));
     }
 
+    // 保存对话框的类型过滤器跟随文件扩展名，避免 TXT / JSON 文件被显示成 CSV。
+    let (filter_name, filter_ext) = save_filter_for(&file_name);
+
     // blocking_save_file 会阻塞当前 runtime 线程直至用户操作完毕，
     // 放到 spawn_blocking 中以免冻结 Tauri 主线程。
     let app_handle = app.clone();
@@ -114,7 +126,7 @@ pub async fn save_text_file_command(
             .dialog()
             .file()
             .set_file_name(&file_name)
-            .add_filter("CSV", &["csv"])
+            .add_filter(filter_name, &[filter_ext])
             .blocking_save_file()
     })
     .await
@@ -164,6 +176,14 @@ pub async fn open_console_command() -> Result<(), BackendClientError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_filter_follows_file_extension() {
+        assert_eq!(super::save_filter_for("a.TXT"), ("文本", "txt"));
+        assert_eq!(super::save_filter_for("backup.json"), ("JSON", "json"));
+        assert_eq!(super::save_filter_for("x.csv"), ("CSV", "csv"));
+        assert_eq!(super::save_filter_for("noext"), ("CSV", "csv"));
+    }
+
     #[test]
     fn gui_commands_are_not_in_the_portable_registry() {
         let registry = super::DesktopRegistry::new();
