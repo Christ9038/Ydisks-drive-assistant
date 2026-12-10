@@ -20,6 +20,7 @@ export const NATIVE_COMMANDS: ReadonlySet<string> = new Set([
   'pick_image_folder_command',
   'build_xianyu_export_images_command',
   'read_export_archive_command',
+  'save_export_files_command',
   'open_log_dir_command',
   'open_console_command',
 ]);

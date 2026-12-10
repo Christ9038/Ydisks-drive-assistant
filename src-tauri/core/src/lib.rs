@@ -88,6 +88,7 @@ macro_rules! invoke_handler {
             $crate::commands::pick_image_folder_command,
             $crate::commands::build_xianyu_export_images_command,
             $crate::commands::read_export_archive_command,
+            $crate::commands::save_export_files_command,
             $crate::commands::open_log_dir_command,
             $crate::commands::open_console_command,
             $($extra),*

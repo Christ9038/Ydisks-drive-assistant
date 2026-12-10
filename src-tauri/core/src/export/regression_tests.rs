@@ -243,3 +243,22 @@ fn tiny_png(rgb: [u8; 3]) -> Vec<u8> {
     png.extend(chunk(b"IEND", &[]));
     png
 }
+
+/// 十万条链接配十万张图片也要在可接受的时间内完成（图片匹配曾是逐条线性扫描，是平方级的）。
+#[test]
+fn a_hundred_thousand_links_with_a_hundred_thousand_images_stay_fast() {
+    use super::images::ImageFile;
+    use super::xianyu::build_xianyu_export_with_images;
+    let n = 100_000;
+    let images: Vec<ImageFile> = (0..n)
+        .map(|i| ImageFile { file_name: format!("资源 {i}.jpg"), stem: format!("资源 {i}"), ext: "jpg".into(), size: 10 })
+        .collect();
+    let links: Vec<_> = (0..n).map(|i| link(&format!("资源 {i}"), &format!("https://x/{i}"), Some("c"))).collect();
+    let started = std::time::Instant::now();
+    let result = build_xianyu_export_with_images(&links, &options(XianyuTarget::ProductTemplate), Some(&images)).unwrap();
+    assert!(started.elapsed().as_secs() < 30, "导出十万条用了 {:?}", started.elapsed());
+    assert_eq!(result.exported, n);
+    // 每个压缩包最多 450 张、每个 CSV 最多 300 行：行数先到上限
+    assert_eq!(result.files.len(), n.div_ceil(300));
+    assert!(result.files.iter().all(|f| f.archive.as_ref().is_some_and(|a| a.entries.len() <= 300)));
+}

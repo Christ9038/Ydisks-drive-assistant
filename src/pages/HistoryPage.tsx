@@ -73,13 +73,13 @@ export function HistoryPage({ accounts, histories, onExport }: {
           </button>
           <button className="ghost-button" type="button" onClick={() => setExportingXianyu(true)}>
             <Archive size={18} />
-            导出到闲鱼助手
+            导出为虚拟商品
           </button>
         </div>
         {exportingXianyu ? (
           <XianyuExportModal
             links={queueItemsToExportLinks(selectedHistory.items)}
-            fileStem={`Ydisks-闲鱼助手-${selectedHistory.createdAt.replace(/[^\d]/g, '').slice(0, 12) || 'history'}`}
+            fileStem={`Ydisks-虚拟商品-${selectedHistory.createdAt.replace(/[^\d]/g, '').slice(0, 12) || 'history'}`}
             onClose={() => setExportingXianyu(false)}
           />
         ) : null}

@@ -4,7 +4,8 @@ import {
   XIANYU_TARGETS,
   collectChannelNames,
   defaultXianyuOptions,
-  linkSourceOptions,
+  channelOfSource,
+  isChannelSource,
   parseStock,
   queueItemsToExportLinks,
   toCommandOptions,
@@ -46,8 +47,12 @@ describe('渠道与选项', () => {
     expect(collectChannelNames(links)).toEqual(['A', 'B']);
   });
 
-  it('linkSourceOptions 在固定项后追加渠道', () => {
-    expect(linkSourceOptions(['A']).map((option) => option.value)).toEqual(['prefer_short', 'original', 'short:A']);
+  it('链接来源只有原始链接和指定渠道的短链，默认原始链接', () => {
+    expect(defaultXianyuOptions('s').linkSource).toBe('original');
+    expect(isChannelSource('short:A')).toBe(true);
+    expect(isChannelSource('original')).toBe(false);
+    expect(channelOfSource('short:A')).toBe('A');
+    expect(channelOfSource('original')).toBe('');
   });
 
   it('toCommandOptions 把空白转成 undefined 并去掉首尾空格', () => {

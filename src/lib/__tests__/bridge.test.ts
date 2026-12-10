@@ -59,6 +59,7 @@ import {
   saveBinaryFile,
   pickImageFolder,
   readExportArchive,
+  saveExportFiles,
   buildXianyuExport,
 } from '../bridge';
 import { defaultXianyuOptions } from '../xianyuExport';
@@ -793,6 +794,17 @@ describe('图片文件夹与压缩包', () => {
     expect(anchor.download).toBe('a.zip');
     expect(blobs[0].type).toBe('application/zip');
     expect(blobs[0].size).toBe(3);
+  });
+});
+
+describe('保存到文件夹', () => {
+  it('saveExportFiles：整批写入文件夹，错误归一化', async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(3);
+    const files = [{ fileName: 'a.csv', content: 'x', rows: 1 }];
+    await expect(saveExportFiles('/out', files, '/pics')).resolves.toBe(3);
+    expect(invoke).toHaveBeenCalledWith('save_export_files_command', { dir: '/out', files, imageDir: '/pics' });
+    vi.mocked(invoke).mockRejectedValueOnce({ stage: 'export', message: '文件夹里已有同名文件' });
+    await expect(saveExportFiles('/out', files, '')).rejects.toThrow('已有同名文件');
   });
 });
 

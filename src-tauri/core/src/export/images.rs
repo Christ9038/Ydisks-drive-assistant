@@ -3,6 +3,7 @@
 //! 本模块会读本机文件，所以**不在**可移植命令注册表里：桌面端由原生命令调用，Pro 服务形态由 Pro 先检查
 //! `PRO_FS_ROOTS` 再调用。ZIP 的内容由前端回传的「文件名」重新在文件夹里解析，不信任前端给的路径。
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::xianyu::{build_xianyu_export_with_images, ExportLink, XianyuExportOptions, XianyuExportResult};
+use super::xianyu::{build_xianyu_export_with_images, ExportFile, ExportLink, XianyuExportOptions, XianyuExportResult};
 
 /// 支持的图片扩展名，同名时按这个顺序取第一个。
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
@@ -113,17 +114,30 @@ pub fn scan_image_dir(dir: &str) -> Result<ImageScan, String> {
     Ok(ImageScan { images, oversized })
 }
 
-/// 找与标题同名的图片：不分大小写，标题里的非法文件名字符按 `-` 处理；同名多种格式时按扩展名顺序取。
-pub fn find_image<'a>(images: &'a [ImageFile], title: &str) -> Option<&'a ImageFile> {
-    let raw = title.trim().to_lowercase();
-    let safe = file_safe(title).to_lowercase();
-    images
-        .iter()
-        .filter(|image| {
-            let stem = image.stem.trim().to_lowercase();
-            stem == raw || stem == safe
-        })
-        .min_by_key(|image| extension_rank(&image.ext))
+/// 按小写文件名（不含扩展名）建立的图片索引：匹配一个标题是一次哈希查找，十万条标题也不会变慢。
+pub struct ImageIndex {
+    by_stem: HashMap<String, Vec<usize>>,
+    ranks: Vec<usize>,
+}
+
+impl ImageIndex {
+    /// 为一批图片建索引（只做一次）。
+    pub fn new(images: &[ImageFile]) -> Self {
+        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, image) in images.iter().enumerate() {
+            by_stem.entry(image.stem.trim().to_lowercase()).or_default().push(index);
+        }
+        Self { by_stem, ranks: images.iter().map(|image| extension_rank(&image.ext)).collect() }
+    }
+
+    /// 找与标题同名的图片，返回它在 `images` 里的下标：不分大小写，标题里的非法文件名字符按 `-` 处理；
+    /// 同名多种格式时按扩展名顺序取。
+    pub fn find(&self, title: &str) -> Option<usize> {
+        let raw = title.trim().to_lowercase();
+        let safe = file_safe(title).to_lowercase();
+        let hits = self.by_stem.get(&raw).into_iter().chain(if safe == raw { None } else { self.by_stem.get(&safe) });
+        hits.flatten().copied().min_by_key(|index| self.ranks[*index])
+    }
 }
 
 /// 扫描文件夹并生成导出结果（图片匹配 + 每个 CSV 配套的 ZIP 描述）。
@@ -201,6 +215,43 @@ pub fn build_archive(dir: &str, entries: &[ArchiveEntry]) -> Result<Vec<u8>, Str
     Ok(writer.finish().map_err(fail("生成压缩包失败："))?.into_inner())
 }
 
+/// 文件名只能是一个名字：不含目录分隔符，不是 `.` / `..`。
+fn valid_file_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+}
+
+/// 把一批导出文件（CSV 与配套的图片压缩包）一次写进一个文件夹，免得十万条数据要点几百次保存对话框。
+/// 已有同名文件时整批都不写（不覆盖用户的文件）；返回写出的文件个数。
+pub fn write_export_files(dir: &str, files: &[ExportFile], image_dir: &str) -> Result<usize, String> {
+    let root = Path::new(dir.trim()).canonicalize().map_err(fail("无法读取保存文件夹："))?;
+    if !root.is_dir() {
+        return Err("保存位置不是文件夹".to_string());
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for file in files {
+        names.push(file.file_name.as_str());
+        if let Some(plan) = &file.archive {
+            names.push(plan.file_name.as_str());
+        }
+    }
+    for name in &names {
+        if !valid_file_name(name) {
+            return Err(format!("文件名无效：{name}"));
+        }
+        if root.join(name).exists() {
+            return Err(format!("文件夹里已有同名文件：{name}，请换一个文件夹"));
+        }
+    }
+    for file in files {
+        fs::write(root.join(&file.file_name), file.content.as_bytes()).map_err(fail(&format!("写入 {} 失败：", file.file_name)))?;
+        if let Some(plan) = &file.archive {
+            let bytes = build_archive(image_dir, &plan.entries)?;
+            fs::write(root.join(&plan.file_name), bytes).map_err(fail(&format!("写入 {} 失败：", plan.file_name)))?;
+        }
+    }
+    Ok(names.len())
+}
+
 /// 生成 ZIP 并按 base64 返回，便于经 JSON 交给界面保存。
 pub fn build_archive_base64(dir: &str, entries: &[ArchiveEntry]) -> Result<String, String> {
     build_archive(dir, entries).map(|bytes| STANDARD.encode(bytes))
@@ -263,11 +314,13 @@ mod tests {
         };
         let list = vec![image("Python 入门.PNG"), image("Python 入门.jpg"), image("a-b.webp"), image("c.gif")];
         // 同名多种格式：jpg 优先
-        assert_eq!(find_image(&list, " python 入门 ").unwrap().file_name, "Python 入门.jpg");
+        let index = ImageIndex::new(&list);
+        let name = |title: &str| index.find(title).map(|i| list[i].file_name.as_str());
+        assert_eq!(name(" python 入门 "), Some("Python 入门.jpg"));
         // 标题里的 / 在文件名里只能写成 -
-        assert_eq!(find_image(&list, "a/b").unwrap().file_name, "a-b.webp");
-        assert_eq!(find_image(&list, "c").unwrap().file_name, "c.gif");
-        assert!(find_image(&list, "没有").is_none());
+        assert_eq!(name("a/b"), Some("a-b.webp"));
+        assert_eq!(name("c"), Some("c.gif"));
+        assert_eq!(name("没有"), None);
         assert_eq!(file_safe(" a:b*c? "), "a-b-c-");
     }
 
@@ -291,7 +344,7 @@ mod tests {
         assert!(file.content.contains("\"images/001.jpg\"") && file.content.contains("\"images/002.png\""));
         assert_eq!(file.content.matches("images/001.jpg").count(), 2);
         let plan = file.archive.as_ref().unwrap();
-        assert_eq!(plan.file_name, "Ydisks-闲鱼助手-商品模板-图片.zip");
+        assert_eq!(plan.file_name, "Ydisks-虚拟商品-商品模板-图片.zip");
         assert_eq!(plan.bytes, 6);
         assert_eq!(
             plan.entries,
@@ -365,6 +418,44 @@ mod tests {
         fs::File::create(dir.join("ten.jpg")).unwrap().set_len(MAX_IMAGE_BYTES).unwrap();
         let heavy: Vec<_> = (0..7).map(|n| entry(&format!("images/{n}.jpg"), "ten.jpg")).collect();
         assert!(build_archive(root, &heavy).unwrap_err().contains("60 MiB"));
+    }
+
+    #[test]
+    fn write_export_files_saves_everything_and_never_overwrites() {
+        let pics = temp_dir();
+        write(&pics, "甲.jpg", b"jjj");
+        let out = temp_dir();
+        let result = build_export_from_dir(&[link("甲")], &options(), pics.to_str().unwrap()).unwrap();
+        let written = write_export_files(out.to_str().unwrap(), &result.files, pics.to_str().unwrap()).unwrap();
+        assert_eq!(written, 2);
+        assert!(out.join("Ydisks-虚拟商品-商品模板.csv").is_file() && out.join("Ydisks-虚拟商品-商品模板-图片.zip").is_file());
+        // 再写一次：已有同名文件，整批拒绝，原文件不变
+        let again = write_export_files(out.to_str().unwrap(), &result.files, pics.to_str().unwrap()).unwrap_err();
+        assert!(again.contains("已有同名文件"));
+        // 名字里带目录的不行；保存位置不存在或不是文件夹不行
+        let fresh = temp_dir();
+        let mut evil = result.files.clone();
+        evil[0].file_name = "../x.csv".into();
+        assert!(write_export_files(fresh.to_str().unwrap(), &evil, "").unwrap_err().contains("文件名无效"));
+        let mut evil_zip = result.files.clone();
+        evil_zip[0].archive.as_mut().unwrap().file_name = "a/b.zip".into();
+        assert!(write_export_files(fresh.to_str().unwrap(), &evil_zip, "").unwrap_err().contains("文件名无效"));
+        assert!(write_export_files(out.join("none").to_str().unwrap(), &[], "").unwrap_err().contains("无法读取保存文件夹"));
+        assert!(write_export_files(out.join("Ydisks-虚拟商品-商品模板.csv").to_str().unwrap(), &[], "").unwrap_err().contains("不是文件夹"));
+        // 压缩包里的图片读不到：报错
+        let out2 = temp_dir();
+        assert!(write_export_files(out2.to_str().unwrap(), &result.files, pics.join("none").to_str().unwrap()).is_err());
+        // 目录不可写：写入失败
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = temp_dir();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            let denied = write_export_files(locked.to_str().unwrap(), &result.files, pics.to_str().unwrap());
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            // root 用户（CI）不受权限限制：此时写入成功也算通过
+            assert!(denied.is_err() || denied == Ok(2));
+        }
     }
 
     #[cfg(unix)]

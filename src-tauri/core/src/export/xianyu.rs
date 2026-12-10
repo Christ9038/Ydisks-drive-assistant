@@ -1,8 +1,10 @@
-//! 导出为「Ydisks 闲鱼助手」可直接导入的 CSV 文件。
+//! 导出为虚拟商品管理系统（Ydisks 闲鱼助手）可直接导入的 CSV 文件。
 //!
 //! 全部是纯函数：不访问网络与数据库，Lite 与 Pro 的界面共用。格式依据闲鱼助手的三个导入入口：
 //! 卡密组批量创建、资源库商品模板导入、批量铺货。写法与闲鱼助手自带的模板一致：
 //! UTF-8 + BOM、数据单元格加双引号（表头不加）、`""` 转义、`\r\n` 换行。
+
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -10,7 +12,7 @@ use url::Url;
 use crate::types::Provider;
 
 use super::images::{
-    find_image, summary, ArchiveEntry, ArchivePlan, ImageFile, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES,
+    summary, ArchiveEntry, ArchivePlan, ImageFile, ImageIndex, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES,
 };
 
 /// 卡密组批量创建每个文件最多的行数（闲鱼助手 `maxCardBatchRows`）。
@@ -72,7 +74,7 @@ pub struct ExportLink {
 pub struct XianyuExportOptions {
     /// 导出目标。
     pub target: Option<XianyuTarget>,
-    /// 链接来源：`original`、`prefer_short`（默认）、`short:<渠道名>`。
+    /// 链接来源：`original`（默认）或 `short:<渠道名>`。短链按渠道区分，不会在渠道之间随便挑一条。
     #[serde(default)]
     pub link_source: Option<String>,
     /// 发货文案模板（仅卡密组使用），变量 `{title}` `{url}` `{code}` `{provider}`。
@@ -96,13 +98,13 @@ pub struct XianyuExportOptions {
     /// 闲鱼账号 ID（仅批量铺货使用，可留空由导入时选择）。
     #[serde(default)]
     pub account_id: Option<String>,
-    /// 文件名前缀，默认 `Ydisks-闲鱼助手`。
+    /// 文件名前缀，默认 `Ydisks-虚拟商品`。
     #[serde(default)]
     pub file_stem: Option<String>,
 }
 
 /// 一个导出文件。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportFile {
     /// 建议的文件名。
@@ -142,14 +144,12 @@ pub struct XianyuExportResult {
 /// 链接来源。
 enum LinkSource {
     Original,
-    PreferShort,
     Channel(String),
 }
 
 fn parse_link_source(raw: Option<&str>) -> Result<LinkSource, String> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
-        None | Some("prefer_short") => Ok(LinkSource::PreferShort),
-        Some("original") => Ok(LinkSource::Original),
+        None | Some("original") => Ok(LinkSource::Original),
         Some(other) => match other.strip_prefix("short:") {
             Some(name) if !name.trim().is_empty() => Ok(LinkSource::Channel(name.trim().to_string())),
             _ => Err(format!("链接来源无效：{other}")),
@@ -184,15 +184,8 @@ pub fn extract_code(link: &ExportLink) -> String {
 /// 按链接来源选出要交付给买家的地址；选不出时返回原因。
 fn pick_url(link: &ExportLink, source: &LinkSource) -> Result<String, String> {
     let original = link.share_url.trim();
-    let first_short = || {
-        link.short_links
-            .iter()
-            .map(|short| short.short_url.trim())
-            .find(|url| !url.is_empty())
-    };
     let picked = match source {
         LinkSource::Original => (!original.is_empty()).then_some(original),
-        LinkSource::PreferShort => first_short().or((!original.is_empty()).then_some(original)),
         LinkSource::Channel(name) => {
             let found = link
                 .short_links
@@ -291,7 +284,7 @@ fn safe_stem(raw: Option<&str>) -> String {
     let cleaned: String = raw
         .map(str::trim)
         .filter(|stem| !stem.is_empty())
-        .unwrap_or("Ydisks-闲鱼助手")
+        .unwrap_or("Ydisks-虚拟商品")
         .chars()
         .map(|ch| if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() { '-' } else { ch })
         .collect();
@@ -337,6 +330,7 @@ pub fn build_xianyu_export_with_images(
     let template_id = normalize_template_id(trimmed(&options.delivery_template_id));
     let account_id = trimmed(&options.account_id);
 
+    let index = ImageIndex::new(images.unwrap_or(&[]));
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -365,8 +359,8 @@ pub fn build_xianyu_export_with_images(
         let delivery_enabled = if template_id.is_empty() { "否" } else { "是" };
         let matched = match (target, images) {
             (XianyuTarget::CardBatch, _) | (_, None) => None,
-            (_, Some(list)) => {
-                let found = find_image(list, title).and_then(|hit| list.iter().position(|item| item.file_name == hit.file_name));
+            (_, Some(_)) => {
+                let found = index.find(title);
                 if found.is_none() && image.is_empty() {
                     unmatched.push(title.to_string());
                 }
@@ -422,7 +416,7 @@ pub fn build_xianyu_export_with_images(
         }
         match images {
             None if image.is_empty() => {
-                warnings.push("未填写商品图片：闲鱼助手要求每行至少一张图片，导入前请补上。".to_string());
+                warnings.push("未填写商品图片：导入要求每行至少一张图片，导入前请补上。".to_string());
             }
             Some(_) if !unmatched.is_empty() => {
                 warnings.push(format!(
@@ -434,7 +428,7 @@ pub fn build_xianyu_export_with_images(
             _ => {}
         }
         if template_id.is_empty() {
-            warnings.push("未填写发货模板 ID：已关闭「付款发货」，导入后需在闲鱼助手里设置发货。".to_string());
+            warnings.push("未填写发货模板 ID：已关闭「付款发货」，导入后需在对方系统里设置发货。".to_string());
         }
         if without_code > 0 && !template_id.is_empty() {
             warnings.push(format!(
@@ -471,7 +465,7 @@ pub fn build_xianyu_export_with_images(
     // 分片：每片不超过行数上限；带图片时还不超过 ZIP 的张数与大小上限（同一张图片只放一次）。
     let mut chunks: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
-    let mut used: Vec<usize> = Vec::new();
+    let mut used: HashSet<usize> = HashSet::new();
     let mut bytes = 0u64;
     for (index, matched) in row_images.iter().enumerate() {
         let extra = matched.filter(|image| !used.contains(image));
@@ -484,8 +478,7 @@ pub fn build_xianyu_export_with_images(
             bytes = 0;
         }
         if let Some(image) = matched {
-            if !used.contains(image) {
-                used.push(*image);
+            if used.insert(*image) {
                 bytes += list[*image].size;
             }
         }
@@ -501,14 +494,14 @@ pub fn build_xianyu_export_with_images(
         let base = if multiple { format!("{stem}-{label}-{}", number + 1) } else { format!("{stem}-{label}") };
         let mut chunk_rows: Vec<Vec<String>> = chunk.iter().map(|&index| rows[index].clone()).collect();
         let mut entries: Vec<ArchiveEntry> = Vec::new();
-        let mut order: Vec<usize> = Vec::new();
+        let mut order: HashMap<usize, usize> = HashMap::new();
         let mut archive_bytes = 0u64;
         for (row, &index) in chunk_rows.iter_mut().zip(chunk) {
             let Some(image) = row_images[index] else { continue };
-            let position = match order.iter().position(|item| *item == image) {
-                Some(position) => position,
+            let position = match order.get(&image) {
+                Some(position) => *position,
                 None => {
-                    order.push(image);
+                    order.insert(image, order.len());
                     archive_bytes += list[image].size;
                     entries.push(ArchiveEntry {
                         zip_path: format!("images/{:03}.{}", order.len(), list[image].ext),
@@ -559,10 +552,10 @@ mod tests {
         let result = build_xianyu_export(&links, &opts(XianyuTarget::CardBatch)).unwrap();
         assert_eq!((result.exported, result.files.len(), result.skipped.len()), (2, 1, 0));
         let file = &result.files[0];
-        assert_eq!((file.file_name.as_str(), file.rows), ("Ydisks-闲鱼助手-卡密组.csv", 2));
+        assert_eq!((file.file_name.as_str(), file.rows), ("Ydisks-虚拟商品-卡密组.csv", 2));
         let expected = "\u{feff}名称,类型,内容,描述,启用,延迟秒\r\n\
             \"资源A\",\"text\",\"资源A\n链接：https://pan.baidu.com/s/1abc?pwd=k9x2\n提取码：k9x2\",\"\",\"是\",\"0\"\r\n\
-            \"资源B\",\"text\",\"资源B\n链接：https://t.ydisks.com/aa\",\"\",\"是\",\"0\"\r\n";
+            \"资源B\",\"text\",\"资源B\n链接：https://pan.quark.cn/s/xyz\",\"\",\"是\",\"0\"\r\n";
         assert_eq!(file.content, expected);
         // 资源B 没有提取码：含 {code} 的行被去掉，并给出提示
         assert_eq!(result.warnings, vec!["1 条没有提取码：文案里含提取码的那一行已去掉。".to_string()]);
@@ -615,7 +608,7 @@ mod tests {
             \"夸克\"\"精选\"\"\",\"夸克\"\"精选\"\"\",\"\",\"9.90\",\"5\",\"free\",\"https://img/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/q1\",\"ab12\"\r\n\
             \"'=SUM(1)\",\"'=SUM(1)\",\"\",\"9.90\",\"5\",\"free\",\"https://img/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/q2\",\"\"\r\n";
         assert_eq!(result.files[0].content, expected);
-        assert_eq!(result.files[0].file_name, "Ydisks-闲鱼助手-商品模板.csv");
+        assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-商品模板.csv");
         assert_eq!(
             result.warnings,
             vec!["1 条没有提取码：若发货模板引用了 {{custom.code}}，这些行导入时会提示缺少变量。".to_string()]
@@ -628,7 +621,7 @@ mod tests {
         options.account_id = Some("acc-1".to_string());
         let links = vec![link("资源", Provider::Xunlei, "https://pan.xunlei.com/s/x", &[])];
         let result = build_xianyu_export(&links, &options).unwrap();
-        assert_eq!(result.files[0].file_name, "Ydisks-闲鱼助手-批量铺货.csv");
+        assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-批量铺货.csv");
         assert!(result.files[0].content.contains(
             "\"acc-1\",\"资源\",\"\",\"\",\"99\",\"none\",\"\",\"否\",\"\",\"https://pan.xunlei.com/s/x\",\"\""
         ));
@@ -674,10 +667,9 @@ mod tests {
             ]
         );
 
+        // 不再有「优先短链」：短链按渠道区分，旧的取值现在是无效来源
         options.link_source = Some("prefer_short".to_string());
-        let result = build_xianyu_export(&links, &options).unwrap();
-        assert!(result.files[0].content.contains("\"https://s/1\""));
-        assert!(result.files[0].content.contains("\"https://orig/d\""));
+        assert!(build_xianyu_export(&links, &options).unwrap_err().starts_with("链接来源无效"));
 
         options.link_source = Some("short: 渠道1 ".to_string());
         let result = build_xianyu_export(&links, &options).unwrap();
@@ -690,7 +682,7 @@ mod tests {
     fn invalid_options_are_errors() {
         let error = build_xianyu_export(&[], &XianyuExportOptions::default()).unwrap_err();
         assert_eq!(error, "请选择导出目标");
-        for bad in ["short:", "short:  ", "nope"] {
+        for bad in ["short:", "short:  ", "nope", "prefer_short"] {
             let mut options = opts(XianyuTarget::CardBatch);
             options.link_source = Some(bad.to_string());
             assert!(build_xianyu_export(&[], &options).unwrap_err().starts_with("链接来源无效"));
@@ -738,8 +730,8 @@ mod tests {
         let first = format!("\"{}\"", "长".repeat(100));
         let second = format!("\"{}\"", "长".repeat(255));
         assert!(line.starts_with(&format!("{first},{second},")));
-        assert_eq!(safe_stem(Some("  ")), "Ydisks-闲鱼助手");
-        assert_eq!(safe_stem(None), "Ydisks-闲鱼助手");
+        assert_eq!(safe_stem(Some("  ")), "Ydisks-虚拟商品");
+        assert_eq!(safe_stem(None), "Ydisks-虚拟商品");
     }
 
     fn synthetic(name: &str, size: u64) -> ImageFile {
@@ -762,8 +754,8 @@ mod tests {
         let links: Vec<ExportLink> = (0..3).map(|n| link(&format!("g{n}"), Provider::Quark, "https://a", &[])).collect();
         let result = build_xianyu_export_with_images(&links, &options, Some(&big)).unwrap();
         assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![2, 1]);
-        assert_eq!(result.files[0].file_name, "Ydisks-闲鱼助手-商品模板-1.csv");
-        assert_eq!(result.files[1].archive.as_ref().unwrap().file_name, "Ydisks-闲鱼助手-商品模板-2-图片.zip");
+        assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-商品模板-1.csv");
+        assert_eq!(result.files[1].archive.as_ref().unwrap().file_name, "Ydisks-虚拟商品-商品模板-2-图片.zip");
         // 第二片重新从 001 开始编号
         assert!(result.files[1].content.contains("images/001.png"));
         // 没有同名图片的行不占 ZIP 名额

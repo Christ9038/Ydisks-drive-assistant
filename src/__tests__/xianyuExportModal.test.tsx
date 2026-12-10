@@ -7,10 +7,11 @@ vi.mock('../lib/bridge', () => ({
   saveBinaryFile: vi.fn(),
   readExportArchive: vi.fn(),
   pickImageFolder: vi.fn(),
+  saveExportFiles: vi.fn(),
   isTauriRuntime: vi.fn(() => true),
 }));
 
-import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveTextFile } from '../lib/bridge';
+import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveExportFiles, saveTextFile } from '../lib/bridge';
 import { XianyuExportModal } from '../components/XianyuExportModal';
 import type { ExportLink, XianyuExportResult } from '../lib/xianyuExport';
 
@@ -121,12 +122,17 @@ describe('XianyuExportModal', () => {
     expect(screen.getByText('价格（元）')).toBeTruthy();
     const [target, source] = screen.getAllByRole('combobox');
     fireEvent.change(target, { target: { value: 'listing' } });
-    expect(await screen.findByText('闲鱼账号 ID（可留空）')).toBeTruthy();
+    expect(await screen.findByText('账号 ID（可留空）')).toBeTruthy();
     fireEvent.change(target, { target: { value: 'card_batch' } });
     expect(await screen.findByText(/发货文案模板/)).toBeTruthy();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '{url}' } });
-    fireEvent.change(source, { target: { value: 'short:闲鱼' } });
+    // 选「短链」后才出现渠道下拉；渠道来自这批链接实际有的短链，不会替用户在渠道之间挑
+    fireEvent.change(source, { target: { value: 'short' } });
+    expect(screen.getByText('短链渠道')).toBeTruthy();
     await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ target: 'card_batch', contentTemplate: '{url}', linkSource: 'short:闲鱼' }));
+    fireEvent.change(source, { target: { value: 'original' } });
+    expect(screen.queryByText('短链渠道')).toBeNull();
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ linkSource: 'original' }));
   });
 
   it('商品字段可编辑，库存非整数时提示并不传，可复制发货模板示例', async () => {
@@ -152,7 +158,7 @@ describe('XianyuExportModal', () => {
     render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
     await screen.findByText(/将导出 2 条/);
     fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'listing' } });
-    const account = (await screen.findByText('闲鱼账号 ID（可留空）')).parentElement!.querySelector('input')!;
+    const account = (await screen.findByText('账号 ID（可留空）')).parentElement!.querySelector('input')!;
     fireEvent.change(account, { target: { value: 'acc-1' } });
     await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ accountId: 'acc-1' }));
   });
@@ -161,7 +167,7 @@ describe('XianyuExportModal', () => {
     const onClose = vi.fn();
     render(<XianyuExportModal links={links} fileStem="stem" onClose={onClose} />);
     await screen.findByText(/将导出 2 条/);
-    fireEvent.click(screen.getByText('导出到闲鱼助手', { selector: 'h2' }));
+    fireEvent.click(screen.getByText('导出为虚拟商品', { selector: 'h2' }));
     expect(onClose).not.toHaveBeenCalled();
     for (const button of screen.getAllByRole('button', { name: '关闭' })) fireEvent.click(button);
     expect(onClose).toHaveBeenCalledTimes(2);
@@ -213,5 +219,50 @@ describe('XianyuExportModal', () => {
     render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
     await screen.findByText(/将导出 2 条/);
     expect((screen.getByRole('button', { name: '选择文件夹' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('多个渠道时可切换渠道；没有任何短链时只能导出原始分享链接并给出说明', async () => {
+    const two: ExportLink[] = [
+      { title: 'A', provider: 'quark', shareUrl: 'u', shortLinks: [{ channelName: '甲', shortUrl: 's1' }, { channelName: '乙', shortUrl: 's2' }] },
+    ];
+    const { unmount } = render(<XianyuExportModal links={two} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    const [, kind] = screen.getAllByRole('combobox');
+    fireEvent.change(kind, { target: { value: 'short' } });
+    const [, , channel] = screen.getAllByRole('combobox');
+    fireEvent.change(channel, { target: { value: '乙' } });
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ linkSource: 'short:乙' }));
+    unmount();
+    const none: ExportLink[] = [{ title: 'A', provider: 'quark', shareUrl: 'u', shortLinks: [] }];
+    render(<XianyuExportModal links={none} fileStem="stem" onClose={() => {}} />);
+    expect(await screen.findByText(/这批记录没有短链/)).toBeTruthy();
+    expect(screen.queryByRole('option', { name: '短链（按渠道）' })).toBeNull();
+  });
+
+  it('连续修改选项只在停下后重新生成一次', async () => {
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    const before = vi.mocked(buildXianyuExport).mock.calls.length;
+    const price = screen.getByText('价格（元）').closest('label')!.querySelector('input')!;
+    for (const value of ['1', '12', '12.', '12.5']) fireEvent.change(price, { target: { value } });
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.length).toBe(before + 1));
+    expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1]).toMatchObject({ price: '12.5' });
+  });
+
+  it('文件很多时桌面端只选一次文件夹，整批写入', async () => {
+    const many = Array.from({ length: 5 }, (_, n) => ({ fileName: `f${n}.csv`, content: 'x', rows: 1 }));
+    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: many, exported: 5 }));
+    vi.mocked(saveExportFiles).mockReset().mockResolvedValue(5);
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 5 条/);
+    // 先取消选文件夹：什么都没保存，可以再点
+    vi.mocked(pickImageFolder).mockResolvedValueOnce(null);
+    fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
+    await waitFor(() => expect(pickImageFolder).toHaveBeenCalledTimes(1));
+    expect(saveExportFiles).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: '保存文件' }));
+    expect(await screen.findByText(/已保存 5 个文件（共 5 个文件，位置：\/pics）/)).toBeTruthy();
+    expect(saveExportFiles).toHaveBeenCalledWith('/pics', many, '');
+    expect(saveTextFile).not.toHaveBeenCalled();
   });
 });

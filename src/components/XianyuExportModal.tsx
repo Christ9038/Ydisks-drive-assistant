@@ -1,21 +1,23 @@
-//! 导出到闲鱼助手弹窗：选择目标与默认值，预览结果，逐个文件保存。
+//! 导出为虚拟商品弹窗：选择目标与默认值，预览结果，保存文件。
 
 import { useEffect, useMemo, useState } from 'react';
 import { XCircle } from 'lucide-react';
 
-import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveTextFile } from '../lib/bridge';
+import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveExportFiles, saveTextFile } from '../lib/bridge';
 import {
   DELIVERY_TEMPLATE_EXAMPLE,
   XIANYU_TARGETS,
+  FOLDER_SAVE_THRESHOLD,
+  channelOfSource,
   collectChannelNames,
   defaultXianyuOptions,
-  linkSourceOptions,
+  isChannelSource,
   parseStock,
 } from '../lib/xianyuExport';
 import type { ExportLink, XianyuExportOptions, XianyuExportResult } from '../lib/xianyuExport';
 import { Callout, Field, SelectField } from './ui';
 
-/** 导出到闲鱼助手：`links` 为已选出的成功条目，`fileStem` 为文件名前缀。 */
+/** 导出为虚拟商品：`links` 为已选出的成功条目，`fileStem` 为文件名前缀。 */
 export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   links: ExportLink[];
   fileStem: string;
@@ -44,11 +46,14 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   useEffect(() => {
     let alive = true;
     setBuilding(true);
-    buildXianyuExport(links, options, info.needsProduct ? imageDir : '').then(
-      (next) => { if (alive) { setResult(next); setError(''); setBuilding(false); setSavedNames([]); } },
-      (failure: Error) => { if (alive) { setResult(null); setError(failure.message); setBuilding(false); } },
-    );
-    return () => { alive = false; };
+    // 稍等一下再生成：连续输入价格等内容时不必每敲一个字就把全部链接重新算一遍（链接可能有十万条）。
+    const timer = setTimeout(() => {
+      buildXianyuExport(links, options, info.needsProduct ? imageDir : '').then(
+        (next) => { if (alive) { setResult(next); setError(''); setBuilding(false); setSavedNames([]); } },
+        (failure: Error) => { if (alive) { setResult(null); setError(failure.message); setBuilding(false); } },
+      );
+    }, 300);
+    return () => { alive = false; clearTimeout(timer); };
   }, [links, options, imageDir, info.needsProduct]);
 
   const pending = result?.files.filter((file) => !savedNames.includes(file.fileName)) ?? [];
@@ -59,8 +64,17 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
     setNotice('');
     const desktop = isTauriRuntime();
     const done: string[] = [];
+    let where = '';
     try {
-      for (const file of pending) {
+      // 文件很多（数据量大时会拆成几百个）：只选一次文件夹，整批写入。
+      if (desktop && pending.length > FOLDER_SAVE_THRESHOLD) {
+        const dir = await pickImageFolder();
+        if (dir) {
+          const count = await saveExportFiles(dir, pending, imageDir);
+          done.push(...pending.map((file) => file.fileName));
+          where = `（共 ${count} 个文件，位置：${dir}）`;
+        }
+      } else for (const file of pending) {
         const path = await saveTextFile(file.fileName, file.content);
         // 桌面端用户取消某个文件的保存对话框时停止；浏览器下载返回 null 也算已保存。
         if (path === null && desktop) break;
@@ -80,7 +94,7 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
       setSavedNames(all);
       setSaving(false);
       const left = result.files.length - all.length;
-      setNotice(left === 0 ? `已保存 ${all.length} 个文件` : `已保存 ${all.length} 个文件，还剩 ${left} 个未保存，可再点“保存剩余文件”`);
+      setNotice(left === 0 ? `已保存 ${all.length} 个文件${where}` : `已保存 ${all.length} 个文件，还剩 ${left} 个未保存，可再点“保存剩余文件”`);
     }
   };
 
@@ -99,12 +113,12 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="导出到闲鱼助手" onClick={onClose}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="导出为虚拟商品" onClick={onClose}>
       <div className="xianyu-export-window" onClick={(event) => event.stopPropagation()}>
         <div className="execution-window-head">
           <div>
             <span className="eyebrow">共 {links.length} 条转存成功的资源</span>
-            <h2>导出到闲鱼助手</h2>
+            <h2>导出为虚拟商品</h2>
           </div>
           <button className="icon-button" type="button" aria-label="关闭" onClick={onClose}>
             <XCircle size={18} />
@@ -119,13 +133,25 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
             onChange={(value) => set('target', value as XianyuExportOptions['target'])}
           />
           <SelectField
-            label="链接来源"
-            value={options.linkSource}
-            options={linkSourceOptions(channels)}
-            onChange={(value) => set('linkSource', value)}
+            label="链接类型"
+            value={isChannelSource(options.linkSource) ? 'short' : 'original'}
+            options={[
+              { value: 'original', label: '原始分享链接' },
+              ...(channels.length > 0 ? [{ value: 'short', label: '短链（按渠道）' }] : []),
+            ]}
+            onChange={(value) => set('linkSource', value === 'short' ? `short:${channels[0]}` : 'original')}
           />
+          {isChannelSource(options.linkSource) ? (
+            <SelectField
+              label="短链渠道"
+              value={channelOfSource(options.linkSource)}
+              options={channels.map((name) => ({ value: name, label: name }))}
+              onChange={(value) => set('linkSource', `short:${value}`)}
+            />
+          ) : null}
         </div>
-        <p className="modal-hint">保存后，在闲鱼助手的「{info.where}」里上传文件。</p>
+        {channels.length === 0 ? <p className="modal-hint">这批记录没有短链（转存时没有选择渠道），只能导出原始分享链接。</p> : null}
+        <p className="modal-hint">保存后，到虚拟商品管理工具的「{info.where}」里上传文件。</p>
 
         {info.needsProduct ? (
           <div className="xianyu-export-grid">
@@ -140,9 +166,9 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
                 <span className="modal-hint">{imageDir || '未选择'}</span>
               </div>
             </div>
-            <Field label="闲鱼助手发货模板 ID" value={options.deliveryTemplateId} onChange={(value) => set('deliveryTemplateId', value)} />
+            <Field label="发货模板 ID" value={options.deliveryTemplateId} onChange={(value) => set('deliveryTemplateId', value)} />
             {options.target === 'listing' ? (
-              <Field label="闲鱼账号 ID（可留空）" value={options.accountId} onChange={(value) => set('accountId', value)} />
+              <Field label="账号 ID（可留空）" value={options.accountId} onChange={(value) => set('accountId', value)} />
             ) : null}
           </div>
         ) : (

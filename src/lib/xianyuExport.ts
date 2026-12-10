@@ -1,14 +1,14 @@
-// 导出到闲鱼助手：前端类型与纯逻辑。文件内容由 Rust 核心的 `build_xianyu_export_command` 生成。
+// 导出为虚拟商品：前端类型与纯逻辑。文件内容由 Rust 核心的 `build_xianyu_export_command` 生成。
 
 import type { ProviderKey, QueueItem } from '../types';
 
-/** 导出目标，对应闲鱼助手的三个导入入口。 */
+/** 导出目标，对应三个导入入口。 */
 export type XianyuTarget = 'card_batch' | 'product_template' | 'listing';
 
 export interface XianyuTargetInfo {
   value: XianyuTarget;
   label: string;
-  /** 在闲鱼助手里的导入位置。 */
+  /** 导入位置。 */
   where: string;
   /** 是否需要商品信息（价格、图片、发货模板等）。 */
   needsProduct: boolean;
@@ -72,12 +72,12 @@ export interface XianyuExportResult {
 
 export const DEFAULT_CONTENT_TEMPLATE = '{title}\n链接：{url}\n提取码：{code}';
 
-/** 闲鱼助手发货模板里引用本次导出的链接与提取码的写法，供用户复制。 */
+/** 发货模板里引用本次导出的链接与提取码的写法，供用户复制。 */
 export const DELIVERY_TEMPLATE_EXAMPLE = '链接：{{custom.link}} 提取码：{{custom.code}}';
 
 export const defaultXianyuOptions = (fileStem: string): XianyuExportOptions => ({
   target: 'product_template',
-  linkSource: 'prefer_short',
+  linkSource: 'original',
   contentTemplate: DEFAULT_CONTENT_TEMPLATE,
   price: '',
   stock: '',
@@ -116,12 +116,14 @@ export const collectChannelNames = (links: ExportLink[]): string[] => {
   return names;
 };
 
-/** 链接来源下拉的选项。 */
-export const linkSourceOptions = (channels: string[]): { value: string; label: string }[] => [
-  { value: 'prefer_short', label: '优先短链，没有则用原始分享链接' },
-  { value: 'original', label: '原始分享链接' },
-  ...channels.map((name) => ({ value: `short:${name}`, label: `短链：${name}` })),
-];
+/** 链接来源：原始分享链接，或某个渠道的短链（`short:<渠道名>`）。短链按渠道区分，不会在渠道之间随便挑一条。 */
+export const isChannelSource = (linkSource: string): boolean => linkSource.startsWith('short:');
+
+/** 短链来源里的渠道名。 */
+export const channelOfSource = (linkSource: string): string => (isChannelSource(linkSource) ? linkSource.slice('short:'.length) : '');
+
+/** 文件多于这个数时，桌面端改为一次选一个文件夹整批写入，不再逐个弹保存对话框。 */
+export const FOLDER_SAVE_THRESHOLD = 3;
 
 /** 空字符串转为 undefined，便于 Rust 端按「未填写」处理。 */
 const blank = (value: string): string | undefined => (value.trim() ? value.trim() : undefined);
