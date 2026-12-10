@@ -179,6 +179,19 @@ pub async fn read_export_archive_command(
         .map_err(|message| backend_error("export", -400, message))
 }
 
+/// 把一批导出文件（CSV 与图片压缩包）一次写进所选文件夹：文件多时只需选一次位置。
+#[tauri::command]
+pub async fn save_export_files_command(
+    dir: String,
+    files: Vec<crate::export::xianyu::ExportFile>,
+    image_dir: String,
+) -> Result<usize, BackendClientError> {
+    tauri::async_runtime::spawn_blocking(move || crate::export::images::write_export_files(&dir, &files, &image_dir))
+        .await
+        .map_err(|e| backend_error("export", -2, format!("保存任务异常：{e}")))?
+        .map_err(|message| backend_error("export", -400, message))
+}
+
 /// 弹出原生「另存为」对话框保存二进制文件（内容为 base64）；返回保存路径，用户取消返回 `None`。
 #[tauri::command]
 pub async fn save_binary_file_command(
@@ -258,6 +271,7 @@ mod tests {
             "pick_image_folder_command",
             "build_xianyu_export_images_command",
             "read_export_archive_command",
+            "save_export_files_command",
             "open_log_dir_command",
         ] {
             assert!(

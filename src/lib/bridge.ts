@@ -28,7 +28,7 @@ import {
 } from './mappers';
 import { providerLabels } from './constants';
 import { toCommandOptions } from './xianyuExport';
-import type { ArchivePlan, ExportLink, XianyuExportOptions, XianyuExportResult } from './xianyuExport';
+import type { ArchivePlan, ExportFile, ExportLink, XianyuExportOptions, XianyuExportResult } from './xianyuExport';
 import type { ProviderAccount, ProviderKey, QueueItem, ShortLinkTarget } from '../types';
 import type {
   BatchDraft,
@@ -662,6 +662,15 @@ export const pickImageFolder = async (): Promise<string | null> => {
 export const readExportArchive = async (imageDir: string, entries: ArchivePlan['entries']): Promise<string> => {
   try {
     return await invoke<string>('read_export_archive_command', { imageDir, entries });
+  } catch (error) {
+    throw new Error(formatBackendError(error));
+  }
+};
+
+/** 把一批导出文件一次写进文件夹（桌面端）；返回写出的文件个数。 */
+export const saveExportFiles = async (dir: string, files: ExportFile[], imageDir: string): Promise<number> => {
+  try {
+    return await invoke<number>('save_export_files_command', { dir, files, imageDir });
   } catch (error) {
     throw new Error(formatBackendError(error));
   }
