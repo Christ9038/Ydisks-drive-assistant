@@ -68,6 +68,11 @@ pub struct ArchivePlan {
     pub bytes: u64,
 }
 
+/// 把底层错误转成「前缀 + 原因」的文字；所有错误路径共用这一个转换。
+fn fail<E: std::fmt::Display>(prefix: &str) -> impl FnOnce(E) -> String + '_ {
+    move |error| format!("{prefix}{error}")
+}
+
 fn extension_rank(ext: &str) -> usize {
     IMAGE_EXTENSIONS.iter().position(|known| *known == ext).unwrap_or(usize::MAX)
 }
@@ -83,7 +88,7 @@ pub fn file_safe(text: &str) -> String {
 /// 扫描文件夹（不含子文件夹），收集扩展名受支持的图片。
 pub fn scan_image_dir(dir: &str) -> Result<ImageScan, String> {
     let path = Path::new(dir.trim());
-    let read = fs::read_dir(path).map_err(|e| format!("无法读取图片文件夹：{e}"))?;
+    let read = fs::read_dir(path).map_err(fail("无法读取图片文件夹："))?;
     let mut images = Vec::new();
     let mut oversized = Vec::new();
     for entry in read.flatten() {
@@ -161,20 +166,20 @@ fn read_entry(root: &Path, file_name: &str) -> Result<Vec<u8>, String> {
         return Err(format!("图片文件名无效：{file_name}"));
     }
     let path: PathBuf = root.join(file_name);
-    let canonical = path.canonicalize().map_err(|e| format!("无法读取图片 {file_name}：{e}"))?;
+    let canonical = path.canonicalize().map_err(fail(&format!("无法读取图片 {file_name}：")))?;
     if !canonical.starts_with(root) || !canonical.is_file() {
         return Err(format!("图片不在所选文件夹内：{file_name}"));
     }
-    let meta = fs::metadata(&canonical).map_err(|e| format!("无法读取图片 {file_name}：{e}"))?;
+    let meta = fs::metadata(&canonical).map_err(fail(&format!("无法读取图片 {file_name}：")))?;
     if meta.len() > MAX_IMAGE_BYTES {
         return Err(format!("图片超过 10 MiB：{file_name}"));
     }
-    fs::read(&canonical).map_err(|e| format!("无法读取图片 {file_name}：{e}"))
+    fs::read(&canonical).map_err(fail(&format!("无法读取图片 {file_name}：")))
 }
 
 /// 把图片打成 ZIP（不压缩：图片本身已是压缩格式）。文件名由调用方回传，这里重新在文件夹里解析并确认没有越出文件夹。
 pub fn build_archive(dir: &str, entries: &[ArchiveEntry]) -> Result<Vec<u8>, String> {
-    let root = Path::new(dir.trim()).canonicalize().map_err(|e| format!("无法读取图片文件夹：{e}"))?;
+    let root = Path::new(dir.trim()).canonicalize().map_err(fail("无法读取图片文件夹："))?;
     if entries.len() > MAX_ARCHIVE_ENTRIES {
         return Err(format!("一个压缩包最多 {MAX_ARCHIVE_ENTRIES} 张图片"));
     }
@@ -190,10 +195,10 @@ pub fn build_archive(dir: &str, entries: &[ArchiveEntry]) -> Result<Vec<u8>, Str
         if total > MAX_ARCHIVE_BYTES {
             return Err("图片总大小超过压缩包上限（60 MiB）".to_string());
         }
-        writer.start_file(entry.zip_path.as_str(), options).map_err(|e| format!("写入压缩包失败：{e}"))?;
-        writer.write_all(&bytes).map_err(|e| format!("写入压缩包失败：{e}"))?;
+        writer.start_file(entry.zip_path.as_str(), options).map_err(fail("写入压缩包失败："))?;
+        writer.write_all(&bytes).map_err(fail("写入压缩包失败："))?;
     }
-    Ok(writer.finish().map_err(|e| format!("生成压缩包失败：{e}"))?.into_inner())
+    Ok(writer.finish().map_err(fail("生成压缩包失败："))?.into_inner())
 }
 
 /// 生成 ZIP 并按 base64 返回，便于经 JSON 交给界面保存。
