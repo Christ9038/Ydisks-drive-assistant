@@ -2,7 +2,7 @@
 //!
 //! 全部是纯函数：不访问网络与数据库，Lite 与 Pro 的界面共用。格式依据闲鱼助手的三个导入入口：
 //! 卡密组批量创建、资源库商品模板导入、批量铺货。写法与闲鱼助手自带的模板一致：
-//! UTF-8 + BOM、每个单元格加双引号、`""` 转义、`\r\n` 换行。
+//! UTF-8 + BOM、数据单元格加双引号（表头不加）、`""` 转义、`\r\n` 换行。
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -250,9 +250,11 @@ fn csv_cell(value: &str) -> String {
     format!("\"{}\"", safe.replace('"', "\"\""))
 }
 
+/// 表头不加引号：闲鱼助手用 Go 的 CSV 读取器，BOM 之后紧跟引号时，第一个表头会带着引号被读成「"名称"」而匹配不上
+/// （闲鱼助手自己下载的卡密模板也有这个问题）。表头都是固定的纯文本，不需要引号；数据单元格仍全部加引号。
 fn csv_text(header: &[&str], rows: &[Vec<String>]) -> String {
     let mut lines = Vec::with_capacity(rows.len() + 1);
-    lines.push(header.iter().map(|cell| csv_cell(cell)).collect::<Vec<_>>().join(","));
+    lines.push(header.join(","));
     for row in rows {
         lines.push(row.iter().map(|cell| csv_cell(cell)).collect::<Vec<_>>().join(","));
     }
@@ -477,7 +479,7 @@ mod tests {
         assert_eq!((result.exported, result.files.len(), result.skipped.len()), (2, 1, 0));
         let file = &result.files[0];
         assert_eq!((file.file_name.as_str(), file.rows), ("Ydisks-闲鱼助手-卡密组.csv", 2));
-        let expected = "\u{feff}\"名称\",\"类型\",\"内容\",\"描述\",\"启用\",\"延迟秒\"\r\n\
+        let expected = "\u{feff}名称,类型,内容,描述,启用,延迟秒\r\n\
             \"资源A\",\"text\",\"资源A\n链接：https://pan.baidu.com/s/1abc?pwd=k9x2\n提取码：k9x2\",\"\",\"是\",\"0\"\r\n\
             \"资源B\",\"text\",\"资源B\n链接：https://t.ydisks.com/aa\",\"\",\"是\",\"0\"\r\n";
         assert_eq!(file.content, expected);
@@ -528,7 +530,7 @@ mod tests {
         with_code.passcode = Some(" ab12 ".to_string());
         let links = vec![with_code, link("=SUM(1)", Provider::Quark, "https://pan.quark.cn/s/q2", &[])];
         let result = build_xianyu_export(&links, &options).unwrap();
-        let expected = "\u{feff}\"模板名称\",\"标题\",\"描述\",\"价格\",\"库存\",\"邮费模式\",\"图片\",\"付款发货启用\",\"付款发货内容\",\"变量.link\",\"变量.code\"\r\n\
+        let expected = "\u{feff}模板名称,标题,描述,价格,库存,邮费模式,图片,付款发货启用,付款发货内容,变量.link,变量.code\r\n\
             \"夸克\"\"精选\"\"\",\"夸克\"\"精选\"\"\",\"\",\"9.90\",\"5\",\"free\",\"https://img/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/q1\",\"ab12\"\r\n\
             \"'=SUM(1)\",\"'=SUM(1)\",\"\",\"9.90\",\"5\",\"free\",\"https://img/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/q2\",\"\"\r\n";
         assert_eq!(result.files[0].content, expected);
