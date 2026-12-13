@@ -89,6 +89,9 @@ export const queueItemsToExportLinks = (items: QueueItem[]): ExportLink[] =>
 /** 文件多于这个数时，桌面端改为一次选一个文件夹整批写入，不再逐个弹保存对话框。 */
 export const FOLDER_SAVE_THRESHOLD = 3;
 
+/** 浏览器里最多一次下载这么多个文件：再多会被浏览器当成骚扰拦截，请改用桌面版（整批保存到文件夹）。 */
+export const BROWSER_FILE_LIMIT = 20;
+
 /** 空字符串转为 undefined，便于 Rust 端按「未填写」处理。 */
 const blank = (value: string): string | undefined => (value.trim() ? value.trim() : undefined);
 
