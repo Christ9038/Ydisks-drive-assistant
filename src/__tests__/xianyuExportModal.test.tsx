@@ -239,7 +239,10 @@ describe('XianyuExportModal', () => {
     vi.mocked(pickImageFolder).mockResolvedValueOnce('/pics');
     fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
     await screen.findByText('/pics');
+    // 先等带着图片文件夹的那次重新生成发出并完成，再点保存（否则按钮还没进入“生成中”，点击落在旧状态上）。
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[2]).toBe('/pics'));
     vi.mocked(saveBinaryFile).mockResolvedValueOnce(null);
+    await new Promise((resolve) => setTimeout(resolve, 400));
     await waitFor(() => expect((screen.getByRole('button', { name: '保存文件' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
     expect(await screen.findByText(/已保存 0 个文件，还剩 2 个未保存/)).toBeTruthy();
