@@ -4,8 +4,6 @@
 //! 卡密组批量创建、资源库商品模板导入、批量铺货。写法与闲鱼助手自带的模板一致：
 //! UTF-8 + BOM、数据单元格加双引号（表头不加）、`""` 转义、`\r\n` 换行。
 
-use std::collections::{HashMap, HashSet};
-
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -438,23 +436,20 @@ pub fn build_xianyu_export_with_images(
     // 分片：每片不超过行数上限；带图片时还不超过 ZIP 的张数与大小上限（同一张图片只放一次）。
     let mut chunks: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
-    let mut used: HashSet<usize> = HashSet::new();
+    let mut count = 0usize;
     let mut bytes = 0u64;
     for (index, matched) in row_images.iter().enumerate() {
-        let fresh: Vec<usize> = matched.iter().copied().filter(|image| !used.contains(image)).collect();
-        let extra_bytes: u64 = fresh.iter().map(|&image| list[image].size).sum();
+        // 每个商品有自己的图片文件夹，图片不会被两个商品共用，所以直接累加。
+        let extra_bytes: u64 = matched.iter().map(|&image| list[image].size).sum();
         let full = current.len() >= limit
-            || (!fresh.is_empty() && !current.is_empty() && (used.len() + fresh.len() > MAX_ARCHIVE_ENTRIES || bytes + extra_bytes > MAX_ARCHIVE_BYTES));
+            || (!matched.is_empty() && !current.is_empty() && (count + matched.len() > MAX_ARCHIVE_ENTRIES || bytes + extra_bytes > MAX_ARCHIVE_BYTES));
         if full {
             chunks.push(std::mem::take(&mut current));
-            used.clear();
+            count = 0;
             bytes = 0;
         }
-        for &image in matched {
-            if used.insert(image) {
-                bytes += list[image].size;
-            }
-        }
+        count += matched.len();
+        bytes += extra_bytes;
         current.push(index);
     }
     if !current.is_empty() {
@@ -467,30 +462,19 @@ pub fn build_xianyu_export_with_images(
         let base = if multiple { format!("{stem}-{label}-{}", number + 1) } else { format!("{stem}-{label}") };
         let mut chunk_rows: Vec<Vec<String>> = chunk.iter().map(|&index| rows[index].clone()).collect();
         let mut entries: Vec<ArchiveEntry> = Vec::new();
-        let mut order: HashMap<usize, usize> = HashMap::new();
         let mut archive_bytes = 0u64;
         for (row, &index) in chunk_rows.iter_mut().zip(chunk) {
-            if row_images[index].is_empty() {
-                continue;
-            }
             let mut paths: Vec<String> = Vec::new();
             for &image in &row_images[index] {
-                let position = match order.get(&image) {
-                    Some(position) => *position,
-                    None => {
-                        order.insert(image, order.len());
-                        archive_bytes += list[image].size;
-                        entries.push(ArchiveEntry {
-                            zip_path: format!("images/{:03}.{}", order.len(), list[image].ext),
-                            file_name: list[image].file_name.clone(),
-                        });
-                        order.len() - 1
-                    }
-                };
-                paths.push(entries[position].zip_path.clone());
+                archive_bytes += list[image].size;
+                let zip_path = format!("images/{:03}.{}", entries.len() + 1, list[image].ext);
+                entries.push(ArchiveEntry { zip_path: zip_path.clone(), file_name: list[image].file_name.clone() });
+                paths.push(zip_path);
             }
             // 多张图片用英文分号隔开（导入时的写法）。
-            row[image_column] = paths.join(";");
+            if !paths.is_empty() {
+                row[image_column] = paths.join(";");
+            }
         }
         let archive = (!entries.is_empty()).then(|| ArchivePlan { file_name: format!("{base}-图片.zip"), entries, bytes: archive_bytes });
         files.push(ExportFile { file_name: format!("{base}.csv"), content: csv_text(header, &chunk_rows), rows: chunk.len(), archive });
