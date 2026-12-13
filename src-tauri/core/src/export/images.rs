@@ -1,4 +1,7 @@
-//! 导出时给商品配图：按文件名（等于资源标题）从一个本机文件夹里找图片，打成 ZIP 随 CSV 一起导入闲鱼助手。
+//! 导出时给商品配图：每个商品一个子文件夹，从一个本机图片文件夹里按序号找图片，打成 ZIP 随 CSV 一起导入。
+//!
+//! 约定：图片文件夹里放子文件夹 `0`、`1`、`2`…，序号是商品在导出文件里的顺序（从 0 开始）；
+//! 子文件夹里的图片也从 0 开始编号：`0.jpg`、`1.jpg`…。一个商品可以有多张图，默认只用 `0`。
 //!
 //! 本模块会读本机文件，所以**不在**可移植命令注册表里：桌面端由原生命令调用，Pro 服务形态由 Pro 先检查
 //! `PRO_FS_ROOTS` 再调用。ZIP 的内容由前端回传的「文件名」重新在文件夹里解析，不信任前端给的路径。
@@ -25,13 +28,15 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 450;
 /// 一个 ZIP 里图片总大小上限：控制在 60 MiB，既低于闲鱼助手的 200 MiB 上传上限，也不让界面与核心之间传太大的数据。
 pub const MAX_ARCHIVE_BYTES: u64 = 60 << 20;
 
-/// 文件夹里的一张图片。
+/// 图片文件夹里的一张图片：`<商品序号>/<图片编号>.<扩展名>`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageFile {
-    /// 文件名（含扩展名）。
+    /// 相对图片文件夹的路径，如 `3/0.jpg`。
     pub file_name: String,
-    /// 去掉扩展名后的名称。
-    pub stem: String,
+    /// 商品序号（子文件夹名）。
+    pub folder: u32,
+    /// 图片编号（文件名）。
+    pub number: u32,
     /// 小写扩展名。
     pub ext: String,
     /// 文件大小（字节）。
@@ -41,9 +46,9 @@ pub struct ImageFile {
 /// 扫描结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageScan {
-    /// 可用图片，按文件名排序。
+    /// 可用图片。
     pub images: Vec<ImageFile>,
-    /// 超过单张上限而被忽略的文件名。
+    /// 超过单张上限而被忽略的文件。
     pub oversized: Vec<String>,
 }
 
@@ -53,7 +58,7 @@ pub struct ImageScan {
 pub struct ArchiveEntry {
     /// ZIP 内路径。
     pub zip_path: String,
-    /// 图片文件名（只是名字，不含目录）。
+    /// 图片在图片文件夹里的相对路径（`商品序号/文件名`）。
     pub file_name: String,
 }
 
@@ -78,69 +83,109 @@ fn extension_rank(ext: &str) -> usize {
     IMAGE_EXTENSIONS.iter().position(|known| *known == ext).unwrap_or(usize::MAX)
 }
 
-/// 文件名里不能出现的字符替换成 `-`：标题里有 `/` 之类的字符时，图片文件只能用替换后的名字。
-pub fn file_safe(text: &str) -> String {
-    text.trim()
-        .chars()
-        .map(|ch| if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() { '-' } else { ch })
-        .collect()
+/// 名字只由数字组成（`0`、`12`），返回数值。
+fn number_of(name: &str) -> Option<u32> {
+    (!name.is_empty() && name.len() <= 9 && name.bytes().all(|b| b.is_ascii_digit())).then(|| name.parse().ok()).flatten()
 }
 
-/// 扫描文件夹（不含子文件夹），收集扩展名受支持的图片。
+/// 扫描图片文件夹：只看名字是数字的子文件夹，里面名字是数字、扩展名受支持的图片。
 pub fn scan_image_dir(dir: &str) -> Result<ImageScan, String> {
-    let path = Path::new(dir.trim());
-    let read = fs::read_dir(path).map_err(fail("无法读取图片文件夹："))?;
+    let root = Path::new(dir.trim());
+    let read = fs::read_dir(root).map_err(fail("无法读取图片文件夹："))?;
     let mut images = Vec::new();
     let mut oversized = Vec::new();
     for entry in read.flatten() {
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
+        let folder_name = entry.file_name().to_string_lossy().into_owned();
+        let Some(folder) = number_of(&folder_name) else { continue };
+        if !entry.metadata().is_ok_and(|meta| meta.is_dir()) {
             continue;
         }
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        let Some((stem, ext)) = file_name.rsplit_once('.') else { continue };
-        let ext = ext.to_ascii_lowercase();
-        if extension_rank(&ext) == usize::MAX || stem.is_empty() {
-            continue;
+        let Ok(inner) = fs::read_dir(entry.path()) else { continue };
+        for file in inner.flatten() {
+            let Ok(meta) = file.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some((stem, ext)) = name.rsplit_once('.') else { continue };
+            let ext = ext.to_ascii_lowercase();
+            let Some(number) = number_of(stem) else { continue };
+            if extension_rank(&ext) == usize::MAX {
+                continue;
+            }
+            let file_name = format!("{folder_name}/{name}");
+            if meta.len() > MAX_IMAGE_BYTES {
+                oversized.push(file_name);
+                continue;
+            }
+            images.push(ImageFile { file_name, folder, number, ext, size: meta.len() });
         }
-        if meta.len() > MAX_IMAGE_BYTES {
-            oversized.push(file_name);
-            continue;
-        }
-        images.push(ImageFile { stem: stem.to_string(), ext, size: meta.len(), file_name });
     }
-    images.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    images.sort_by(|a, b| (a.folder, a.number, extension_rank(&a.ext), &a.file_name).cmp(&(b.folder, b.number, extension_rank(&b.ext), &b.file_name)));
     oversized.sort();
     Ok(ImageScan { images, oversized })
 }
 
-/// 按小写文件名（不含扩展名）建立的图片索引：匹配一个标题是一次哈希查找，十万条标题也不会变慢。
+/// 按（商品序号，图片编号）建立的索引：找一张图是一次哈希查找，十万个商品也不会变慢。
 pub struct ImageIndex {
-    by_stem: HashMap<String, Vec<usize>>,
-    ranks: Vec<usize>,
+    by_key: HashMap<(u32, u32), usize>,
 }
 
 impl ImageIndex {
-    /// 为一批图片建索引（只做一次）。
+    /// 为一批图片建索引（只做一次）。同一序号同一编号有多种格式时，按扩展名顺序取第一个。
     pub fn new(images: &[ImageFile]) -> Self {
-        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_key: HashMap<(u32, u32), usize> = HashMap::new();
         for (index, image) in images.iter().enumerate() {
-            by_stem.entry(image.stem.trim().to_lowercase()).or_default().push(index);
+            let slot = by_key.entry((image.folder, image.number)).or_insert(index);
+            if extension_rank(&image.ext) < extension_rank(&images[*slot].ext) {
+                *slot = index;
+            }
         }
-        Self { by_stem, ranks: images.iter().map(|image| extension_rank(&image.ext)).collect() }
+        Self { by_key }
     }
 
-    /// 找与标题同名的图片，返回它在 `images` 里的下标：不分大小写，标题里的非法文件名字符按 `-` 处理；
-    /// 同名多种格式时按扩展名顺序取。
-    pub fn find(&self, title: &str) -> Option<usize> {
-        let raw = title.trim().to_lowercase();
-        let safe = file_safe(title).to_lowercase();
-        let hits = self.by_stem.get(&raw).into_iter().chain(if safe == raw { None } else { self.by_stem.get(&safe) });
-        hits.flatten().copied().min_by_key(|index| self.ranks[*index])
+    /// 商品 `folder` 的第 `number` 张图在 `images` 里的下标。
+    pub fn find(&self, folder: u32, number: u32) -> Option<usize> {
+        self.by_key.get(&(folder, number)).copied()
     }
 }
 
-/// 扫描文件夹并生成导出结果（图片匹配 + 每个 CSV 配套的 ZIP 描述）。
+/// 一个商品最多使用多少张图片。
+pub const MAX_PICKS: usize = 20;
+
+/// 解析“使用哪几张图”：`0`、`0,1,2`、`0-2`，分隔符可以是逗号、顿号、空格；留空就是只用 `0`。
+pub fn parse_numbers(spec: &str) -> Result<Vec<u32>, String> {
+    let bad = || format!("图片编号“{}”写法不对，请写成 0 或 0,1,2 或 0-2", spec.trim());
+    let mut numbers: Vec<u32> = Vec::new();
+    let mut push = |n: u32| {
+        if !numbers.contains(&n) {
+            numbers.push(n);
+        }
+    };
+    let mut any = false;
+    for part in spec.split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；') || c.is_whitespace()).filter(|p| !p.is_empty()) {
+        any = true;
+        match part.split_once('-') {
+            Some((from, to)) => {
+                let (from, to) = (number_of(from).ok_or_else(bad)?, number_of(to).ok_or_else(bad)?);
+                if from > to || (to - from) as usize >= MAX_PICKS {
+                    return Err(bad());
+                }
+                (from..=to).for_each(&mut push);
+            }
+            None => push(number_of(part).ok_or_else(bad)?),
+        }
+    }
+    if !any {
+        return Ok(vec![0]);
+    }
+    if numbers.len() > MAX_PICKS {
+        return Err(format!("一个商品最多使用 {MAX_PICKS} 张图片"));
+    }
+    Ok(numbers)
+}
+
+/// 扫描图片文件夹并生成导出结果（按序号匹配图片 + 每个 CSV 配套的 ZIP 描述）。
 pub fn build_export_from_dir(
     links: &[ExportLink],
     options: &XianyuExportOptions,
@@ -176,7 +221,11 @@ fn valid_zip_path(path: &str) -> bool {
 }
 
 fn read_entry(root: &Path, file_name: &str) -> Result<Vec<u8>, String> {
-    if file_name.is_empty() || file_name.contains(['/', '\\']) || file_name == "." || file_name == ".." {
+    // 只接受 `商品序号/文件名` 两级，序号必须是数字：不信任界面回传的路径。
+    let valid = file_name
+        .split_once('/')
+        .is_some_and(|(folder, name)| number_of(folder).is_some() && !name.is_empty() && !name.contains(['/', '\\']) && name != "." && name != "..");
+    if !valid {
         return Err(format!("图片文件名无效：{file_name}"));
     }
     let path: PathBuf = root.join(file_name);
@@ -270,8 +319,11 @@ mod tests {
         dir
     }
 
-    fn write(dir: &Path, name: &str, bytes: &[u8]) {
-        fs::write(dir.join(name), bytes).unwrap();
+    /// 在图片文件夹里写 `folder/name`。
+    fn write(dir: &Path, rel: &str, bytes: &[u8]) {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
     }
 
     fn link(title: &str) -> ExportLink {
@@ -288,39 +340,57 @@ mod tests {
     }
 
     #[test]
-    fn scan_collects_supported_images_only() {
+    fn scan_collects_numbered_folders_and_images_only() {
         let dir = temp_dir();
-        write(&dir, "b.PNG", b"1");
-        write(&dir, "a.jpg", b"22");
-        write(&dir, "c.txt", b"x");
-        write(&dir, "noext", b"x");
-        write(&dir, ".png", b"x");
-        fs::create_dir(dir.join("sub.jpg")).unwrap();
-        let huge = fs::File::create(dir.join("huge.webp")).unwrap();
+        write(&dir, "0/0.jpg", b"22");
+        write(&dir, "0/1.PNG", b"1");
+        write(&dir, "10/0.webp", b"3");
+        write(&dir, "0/readme.txt", b"x");
+        write(&dir, "0/cover.jpg", b"x");
+        write(&dir, "0/2.txt", b"x");
+        write(&dir, "0/noext", b"x");
+        write(&dir, "abc/0.jpg", b"x");
+        write(&dir, "0/sub/1.jpg", b"x");
+        write(&dir, "loose.jpg", b"x");
+        write(&dir, "5", b"a file named like a folder");
+        fs::create_dir_all(dir.join("0/9.jpg")).unwrap();
+        fs::create_dir_all(dir.join("7")).unwrap();
+        let huge = fs::File::create(dir.join("0/3.jpg")).unwrap();
         huge.set_len(MAX_IMAGE_BYTES + 1).unwrap();
         let scan = scan_image_dir(dir.to_str().unwrap()).unwrap();
-        let names: Vec<_> = scan.images.iter().map(|i| (i.file_name.as_str(), i.stem.as_str(), i.ext.as_str(), i.size)).collect();
-        assert_eq!(names, vec![("a.jpg", "a", "jpg", 2), ("b.PNG", "b", "png", 1)]);
-        assert_eq!(scan.oversized, vec!["huge.webp".to_string()]);
+        let names: Vec<_> = scan.images.iter().map(|i| (i.file_name.as_str(), i.folder, i.number, i.ext.as_str(), i.size)).collect();
+        assert_eq!(names, vec![("0/0.jpg", 0, 0, "jpg", 2), ("0/1.PNG", 0, 1, "png", 1), ("10/0.webp", 10, 0, "webp", 1)]);
+        assert_eq!(scan.oversized, vec!["0/3.jpg".to_string()]);
         assert!(scan_image_dir(dir.join("missing").to_str().unwrap()).unwrap_err().contains("无法读取图片文件夹"));
+        assert_eq!(number_of("007"), Some(7));
+        assert_eq!((number_of(""), number_of("1a"), number_of("1234567890")), (None, None, None));
     }
 
     #[test]
-    fn find_image_matches_title_case_insensitively_and_by_safe_name() {
-        let image = |name: &str| {
-            let (stem, ext) = name.rsplit_once('.').unwrap();
-            ImageFile { file_name: name.into(), stem: stem.into(), ext: ext.to_ascii_lowercase(), size: 1 }
+    fn index_finds_by_folder_and_number_and_prefers_jpg() {
+        let image = |name: &str, folder: u32, number: u32| {
+            let ext = name.rsplit_once('.').unwrap().1.to_ascii_lowercase();
+            ImageFile { file_name: name.into(), folder, number, ext, size: 1 }
         };
-        let list = vec![image("Python 入门.PNG"), image("Python 入门.jpg"), image("a-b.webp"), image("c.gif")];
-        // 同名多种格式：jpg 优先
+        let list = vec![image("0/0.png", 0, 0), image("0/0.jpg", 0, 0), image("0/0.webp", 0, 0), image("1/2.gif", 1, 2)];
         let index = ImageIndex::new(&list);
-        let name = |title: &str| index.find(title).map(|i| list[i].file_name.as_str());
-        assert_eq!(name(" python 入门 "), Some("Python 入门.jpg"));
-        // 标题里的 / 在文件名里只能写成 -
-        assert_eq!(name("a/b"), Some("a-b.webp"));
-        assert_eq!(name("c"), Some("c.gif"));
-        assert_eq!(name("没有"), None);
-        assert_eq!(file_safe(" a:b*c? "), "a-b-c-");
+        let name = |folder, number| index.find(folder, number).map(|i| list[i].file_name.as_str());
+        // 同序号同编号多种格式：jpg 优先，webp 不会顶掉它
+        assert_eq!((name(0, 0), name(1, 2), name(1, 0), name(2, 0)), (Some("0/0.jpg"), Some("1/2.gif"), None, None));
+    }
+
+    #[test]
+    fn numbers_accept_lists_and_ranges_and_default_to_zero() {
+        assert_eq!(parse_numbers("").unwrap(), vec![0]);
+        assert_eq!(parse_numbers("  ").unwrap(), vec![0]);
+        assert_eq!(parse_numbers("0").unwrap(), vec![0]);
+        assert_eq!(parse_numbers("0,2、1，2 3").unwrap(), vec![0, 2, 1, 3]);
+        assert_eq!(parse_numbers("0-2;5").unwrap(), vec![0, 1, 2, 5]);
+        for bad in ["a", "1-", "-1", "3-1", "1-2-3", "0-99", "x-2"] {
+            assert!(parse_numbers(bad).unwrap_err().contains("写法不对"), "{bad}");
+        }
+        let many = (0..=MAX_PICKS).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        assert!(parse_numbers(&many).unwrap_err().contains("最多"));
     }
 
     #[test]
@@ -331,28 +401,33 @@ mod tests {
     }
 
     #[test]
-    fn export_from_dir_matches_titles_and_builds_archive_plan() {
+    fn export_matches_images_by_product_position_and_builds_archive_plan() {
         let dir = temp_dir();
-        write(&dir, "资源A.jpg", b"aaaa");
-        write(&dir, "资源B.png", b"bb");
-        let links = vec![link("资源A"), link("资源B"), link("资源A"), link("没有图")];
+        write(&dir, "0/0.jpg", b"aaaa");
+        write(&dir, "0/1.jpg", b"AA");
+        write(&dir, "1/0.png", b"bb");
+        // 序号 2 没有文件夹；序号 3 有文件夹但编号 0 缺失
+        write(&dir, "3/5.jpg", b"zz");
+        let links = vec![link("资源A"), link("资源B"), link("资源C"), link("资源D")];
         let result = build_export_from_dir(&links, &options(), dir.to_str().unwrap()).unwrap();
         assert_eq!(result.files.len(), 1);
         let file = &result.files[0];
-        // 同一张图片只放一次；第四行没有同名图片
+        // 默认只用编号 0
         assert!(file.content.contains("\"images/001.jpg\"") && file.content.contains("\"images/002.png\""));
-        assert_eq!(file.content.matches("images/001.jpg").count(), 2);
+        assert!(!file.content.contains("images/003"));
         let plan = file.archive.as_ref().unwrap();
         assert_eq!(plan.file_name, "Ydisks-虚拟商品-商品模板-图片.zip");
         assert_eq!(plan.bytes, 6);
         assert_eq!(
             plan.entries,
             vec![
-                ArchiveEntry { zip_path: "images/001.jpg".into(), file_name: "资源A.jpg".into() },
-                ArchiveEntry { zip_path: "images/002.png".into(), file_name: "资源B.png".into() },
+                ArchiveEntry { zip_path: "images/001.jpg".into(), file_name: "0/0.jpg".into() },
+                ArchiveEntry { zip_path: "images/002.png".into(), file_name: "1/0.png".into() },
             ]
         );
-        assert!(result.warnings.iter().any(|w| w.contains("1 条没有找到与标题同名的图片") && w.contains("没有图")));
+        let warning = result.warnings.iter().find(|w| w.contains("2 个商品没有找到图片")).expect("缺图提示");
+        assert!(warning.contains("2（资源C）") && warning.contains("3（资源D）"), "{warning}");
+        assert_eq!(result.first_rows.iter().map(|r| (r.index, r.title.as_str())).collect::<Vec<_>>(), vec![(0, "资源A"), (1, "资源B"), (2, "资源C"), (3, "资源D")]);
         // 打成 ZIP 并读回来
         let encoded = build_archive_base64(dir.to_str().unwrap(), &plan.entries).unwrap();
         let bytes = STANDARD.decode(encoded).unwrap();
@@ -364,25 +439,48 @@ mod tests {
     }
 
     #[test]
+    fn several_images_per_product_are_joined_with_semicolons() {
+        let dir = temp_dir();
+        write(&dir, "0/0.jpg", b"a");
+        write(&dir, "0/1.png", b"b");
+        write(&dir, "0/2.jpg", b"c");
+        write(&dir, "1/1.png", b"d");
+        let mut opts = options();
+        opts.image_numbers = Some("0-1".into());
+        let result = build_export_from_dir(&[link("甲"), link("乙")], &opts, dir.to_str().unwrap()).unwrap();
+        let content = &result.files[0].content;
+        // 第一个商品两张；第二个商品只有编号 1
+        assert!(content.contains("\"images/001.jpg;images/002.png\""), "{content}");
+        assert!(content.contains("\"images/003.png\""), "{content}");
+        assert_eq!(result.files[0].archive.as_ref().unwrap().entries.len(), 3);
+        // 编号写错：整个导出失败并说明写法
+        opts.image_numbers = Some("甲".into());
+        assert!(build_export_from_dir(&[link("甲")], &opts, dir.to_str().unwrap()).unwrap_err().contains("写法不对"));
+    }
+
+    #[test]
     fn public_image_url_is_the_fallback_and_oversized_images_are_reported() {
         let dir = temp_dir();
-        write(&dir, "有图.jpg", b"x");
-        fs::File::create(dir.join("大图.jpg")).unwrap().set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        write(&dir, "0/0.jpg", b"x");
+        fs::File::create(dir.join("1/0.jpg").parent().map(|p| { fs::create_dir_all(p).unwrap(); dir.join("1/0.jpg") }).unwrap())
+            .unwrap()
+            .set_len(MAX_IMAGE_BYTES + 1)
+            .unwrap();
         let mut opts = options();
         opts.image_url = Some("https://img/default.jpg".into());
         let result = build_export_from_dir(&[link("有图"), link("大图")], &opts, dir.to_str().unwrap()).unwrap();
         let content = &result.files[0].content;
         assert!(content.contains("\"images/001.jpg\"") && content.contains("\"https://img/default.jpg\""));
-        // 有公共地址时，没有同名图片不再提示
-        assert!(!result.warnings.iter().any(|w| w.contains("没有找到与标题同名")));
-        assert!(result.warnings.iter().any(|w| w.starts_with("1 张图片超过 10 MiB") && w.contains("大图.jpg")));
+        // 有商品图片网址时，没有图片不再提示
+        assert!(!result.warnings.iter().any(|w| w.contains("没有找到图片")));
+        assert!(result.warnings.iter().any(|w| w.starts_with("1 张图片超过 10 MiB") && w.contains("1/0.jpg")));
         assert!(build_export_from_dir(&[], &opts, dir.join("none").to_str().unwrap()).is_err());
     }
 
     #[test]
     fn no_matching_image_means_no_archive() {
         let dir = temp_dir();
-        write(&dir, "other.jpg", b"x");
+        write(&dir, "5/0.jpg", b"x");
         let result = build_export_from_dir(&[link("甲")], &options(), dir.to_str().unwrap()).unwrap();
         assert!(result.files[0].archive.is_none());
         let card = XianyuExportOptions { target: Some(XianyuTarget::CardBatch), ..Default::default() };
@@ -394,35 +492,35 @@ mod tests {
     #[test]
     fn archive_rejects_bad_entries_and_oversized_totals() {
         let dir = temp_dir();
-        write(&dir, "a.jpg", b"x");
+        write(&dir, "0/0.jpg", b"x");
         let root = dir.to_str().unwrap();
         let entry = |zip: &str, name: &str| ArchiveEntry { zip_path: zip.into(), file_name: name.into() };
         for zip in ["", "/abs.jpg", "a/../b.jpg", "a\\b.jpg", "a//b.jpg", "./a.jpg"] {
-            assert!(build_archive(root, &[entry(zip, "a.jpg")]).unwrap_err().contains("压缩包内路径无效"), "{zip}");
+            assert!(build_archive(root, &[entry(zip, "0/0.jpg")]).unwrap_err().contains("压缩包内路径无效"), "{zip}");
         }
-        for name in ["", ".", "..", "x/a.jpg", "x\\a.jpg"] {
+        for name in ["", ".", "..", "a.jpg", "0/", "0/.", "0/..", "x/0.jpg", "0\\0.jpg", "0/a/b.jpg", "../0.jpg", "../x/0.jpg", "0/a\\b.jpg"] {
             assert!(build_archive(root, &[entry("images/1.jpg", name)]).unwrap_err().contains("图片文件名无效"), "{name}");
         }
-        assert!(build_archive(root, &[entry("images/1.jpg", "gone.jpg")]).unwrap_err().contains("无法读取图片"));
+        assert!(build_archive(root, &[entry("images/1.jpg", "0/gone.jpg")]).unwrap_err().contains("无法读取图片"));
         assert!(build_archive(dir.join("none").to_str().unwrap(), &[]).unwrap_err().contains("无法读取图片文件夹"));
-        let many: Vec<_> = (0..=MAX_ARCHIVE_ENTRIES).map(|n| entry(&format!("images/{n}.jpg"), "a.jpg")).collect();
+        let many: Vec<_> = (0..=MAX_ARCHIVE_ENTRIES).map(|n| entry(&format!("images/{n}.jpg"), "0/0.jpg")).collect();
         assert!(build_archive(root, &many).unwrap_err().contains("最多"));
         // 一个目录冒充图片
-        fs::create_dir(dir.join("d.jpg")).unwrap();
-        assert!(build_archive(root, &[entry("images/1.jpg", "d.jpg")]).unwrap_err().contains("不在所选文件夹内"));
+        fs::create_dir_all(dir.join("0/1.jpg")).unwrap();
+        assert!(build_archive(root, &[entry("images/1.jpg", "0/1.jpg")]).unwrap_err().contains("不在所选文件夹内"));
         // 单张超过上限（扫描之后文件被换大了）
-        fs::File::create(dir.join("big.jpg")).unwrap().set_len(MAX_IMAGE_BYTES + 1).unwrap();
-        assert!(build_archive(root, &[entry("images/1.jpg", "big.jpg")]).unwrap_err().contains("超过 10 MiB"));
+        fs::File::create(dir.join("0/2.jpg")).unwrap().set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        assert!(build_archive(root, &[entry("images/1.jpg", "0/2.jpg")]).unwrap_err().contains("超过 10 MiB"));
         // 总大小超过 60 MiB
-        fs::File::create(dir.join("ten.jpg")).unwrap().set_len(MAX_IMAGE_BYTES).unwrap();
-        let heavy: Vec<_> = (0..7).map(|n| entry(&format!("images/{n}.jpg"), "ten.jpg")).collect();
+        fs::File::create(dir.join("0/3.jpg")).unwrap().set_len(MAX_IMAGE_BYTES).unwrap();
+        let heavy: Vec<_> = (0..7).map(|n| entry(&format!("images/{n}.jpg"), "0/3.jpg")).collect();
         assert!(build_archive(root, &heavy).unwrap_err().contains("60 MiB"));
     }
 
     #[test]
     fn write_export_files_saves_everything_and_never_overwrites() {
         let pics = temp_dir();
-        write(&pics, "甲.jpg", b"jjj");
+        write(&pics, "0/0.jpg", b"jjj");
         let out = temp_dir();
         let result = build_export_from_dir(&[link("甲")], &options(), pics.to_str().unwrap()).unwrap();
         let written = write_export_files(out.to_str().unwrap(), &result.files, pics.to_str().unwrap()).unwrap();
@@ -468,8 +566,9 @@ mod tests {
         let dir = temp_dir();
         let outside = temp_dir();
         write(&outside, "secret.jpg", b"secret");
-        std::os::unix::fs::symlink(outside.join("secret.jpg"), dir.join("link.jpg")).unwrap();
-        let entry = ArchiveEntry { zip_path: "images/1.jpg".into(), file_name: "link.jpg".into() };
+        fs::create_dir_all(dir.join("0")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.jpg"), dir.join("0/0.jpg")).unwrap();
+        let entry = ArchiveEntry { zip_path: "images/1.jpg".into(), file_name: "0/0.jpg".into() };
         assert!(build_archive(dir.to_str().unwrap(), &[entry]).unwrap_err().contains("不在所选文件夹内"));
     }
 }

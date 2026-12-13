@@ -28,7 +28,7 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  // 商品图片文件夹：按标题找同名图片，打成 ZIP 与 CSV 一起导出。
+  // 商品图片文件夹：每个商品一个子文件夹（0、1、2…），打成 ZIP 与 CSV 一起导出。
   const [imageDir, setImageDir] = useState('');
   // 正在按最新选项重新生成：这段时间里手里的 result 是旧配置，不能保存。
   const [building, setBuilding] = useState(true);
@@ -147,20 +147,33 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
             onChange={(value) => set('target', value as XianyuExportOptions['target'])}
           />
         </div>
-        <p className="modal-hint">保存后，到虚拟商品管理工具的「{info.where}」里上传文件。</p>
+        <p className="modal-hint">将按「{info.label}」格式生成文件，条数多时会自动拆成多个文件。</p>
 
         {info.needsProduct ? (
           <div className="xianyu-export-grid">
             <Field label="价格（元）" value={options.price} onChange={(value) => set('price', value)} />
             <Field label="库存（留空按 99）" value={options.stock} onChange={(value) => set('stock', value)} />
-            <Field label="公共图片地址（没有同名图片的商品使用）" value={options.imageUrl} onChange={(value) => set('imageUrl', value)} wide />
+            <Field label="商品图片网址" value={options.imageUrl} onChange={(value) => set('imageUrl', value)} wide />
+            <p className="modal-hint wide-field">所有商品共用同一张图时，填这张图片的网址（以 http 开头、能在浏览器里直接打开）。下面选了图片文件夹时，没有匹配到图片的商品也用它。</p>
             <div className="field wide-field">
-              <span>商品图片文件夹（图片文件名 = 商品标题，如「标题.jpg」）</span>
+              <span>商品图片文件夹（每个商品一个子文件夹）</span>
               <div className="action-row">
                 <button className="ghost-button compact" type="button" disabled={!isTauriRuntime()} onClick={chooseImageDir}>选择文件夹</button>
                 {imageDir ? <button className="ghost-button compact" type="button" onClick={() => setImageDir('')}>清除</button> : null}
                 <span className="modal-hint">{imageDir || '未选择'}</span>
               </div>
+              <p className="modal-hint">图片文件夹里放子文件夹 0、1、2……，序号对应商品在导出文件里的顺序（第一个商品是 0）；每个子文件夹里的图片也从 0 编号（0.jpg、1.jpg……）。</p>
+              {imageDir ? (
+                <>
+                  <Field label="每个商品用哪几张图（留空只用 0）" value={options.imageNumbers} onChange={(value) => set('imageNumbers', value)} />
+                  <p className="modal-hint">多张图写成 0,1,2 或 0-2；图片会用英文分号隔开写进图片列。</p>
+                </>
+              ) : null}
+              {imageDir && result?.firstRows.length ? (
+                <p className="modal-hint">
+                  前几个商品对应的文件夹：{result.firstRows.map((row) => `${row.index} = ${row.title}`).join('；')}
+                </p>
+              ) : null}
             </div>
             <Field label="发货模板 ID" value={options.deliveryTemplateId} onChange={(value) => set('deliveryTemplateId', value)} />
             {options.target === 'listing' ? (
@@ -197,7 +210,7 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
         ))}
         {result?.files.some((file) => file.archive) ? (
           <p className="modal-hint">
-            按标题匹配到 {result.files.reduce((sum, file) => sum + (file.archive?.entries.length ?? 0), 0)} 张图片，保存时每个 CSV 会配一个图片压缩包，导入时一起上传。
+            按商品序号匹配到 {result.files.reduce((sum, file) => sum + (file.archive?.entries.length ?? 0), 0)} 张图片，保存时每个 CSV 会配一个图片压缩包，导入时一起上传。
           </p>
         ) : null}
         {result ? (

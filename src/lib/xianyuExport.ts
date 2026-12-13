@@ -9,15 +9,14 @@ export interface XianyuTargetInfo {
   value: XianyuTarget;
   label: string;
   /** 导入位置。 */
-  where: string;
   /** 是否需要商品信息（价格、图片、发货模板等）。 */
   needsProduct: boolean;
 }
 
 export const XIANYU_TARGETS: XianyuTargetInfo[] = [
-  { value: 'product_template', label: '商品模板', where: '资源库 → 商品模板导入', needsProduct: true },
-  { value: 'card_batch', label: '卡密组', where: '卡密 → 批量导入', needsProduct: false },
-  { value: 'listing', label: '批量铺货', where: '商品 → 批量铺货', needsProduct: true },
+  { value: 'product_template', label: '商品模板', needsProduct: true },
+  { value: 'card_batch', label: '卡密组', needsProduct: false },
+  { value: 'listing', label: '批量铺货', needsProduct: true },
 ];
 
 /** 待导出的一条资源（与 Rust `ExportLink` 对应）。 */
@@ -37,6 +36,8 @@ export interface XianyuExportOptions {
   stock: string;
   postageMode: string;
   imageUrl: string;
+  /** 每个商品用图片文件夹里哪几张图：0、0,1,2 或 0-2；留空只用 0。 */
+  imageNumbers: string;
   deliveryTemplateId: string;
   accountId: string;
   fileStem: string;
@@ -61,6 +62,8 @@ export interface XianyuExportResult {
   exported: number;
   skipped: { title: string; reason: string }[];
   warnings: string[];
+  /** 前几个商品的序号（图片子文件夹名）与标题。 */
+  firstRows: { index: number; title: string }[];
 }
 
 export const DEFAULT_CONTENT_TEMPLATE = '{title}\n链接：{url}\n提取码：{code}';
@@ -75,6 +78,7 @@ export const defaultXianyuOptions = (fileStem: string): XianyuExportOptions => (
   stock: '',
   postageMode: 'none',
   imageUrl: '',
+  imageNumbers: '',
   deliveryTemplateId: '',
   accountId: '',
   fileStem,
@@ -106,6 +110,7 @@ export const toCommandOptions = (options: XianyuExportOptions) => ({
   stock: XIANYU_TARGETS.find((target) => target.value === options.target)?.needsProduct ? parseStock(options.stock) : undefined,
   postageMode: blank(options.postageMode),
   imageUrl: blank(options.imageUrl),
+  imageNumbers: blank(options.imageNumbers),
   deliveryTemplateId: blank(options.deliveryTemplateId),
   accountId: blank(options.accountId),
   fileStem: blank(options.fileStem),
