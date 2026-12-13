@@ -79,9 +79,12 @@ fn assert_contract(dir: &Path, result: &XianyuExportResult) {
             if cell.is_empty() || cell.starts_with("http") {
                 continue;
             }
-            assert!(!cell.starts_with('/') && !cell.contains(".."), "{}：路径不合法 {cell}", file.file_name);
-            assert!(names.contains(cell), "{}：{cell} 不在压缩包里", file.file_name);
-            used.insert(cell.to_string());
+            // 多张图片用英文分号隔开
+            for path in cell.split(';') {
+                assert!(!path.starts_with('/') && !path.contains(".."), "{}：路径不合法 {path}", file.file_name);
+                assert!(names.contains(path), "{}：{path} 不在压缩包里", file.file_name);
+                used.insert(path.to_string());
+            }
         }
         assert_eq!(used.len(), names.len(), "{}：压缩包里有没被引用的图片", file.file_name);
         // 图片原样存放，不压缩
@@ -89,11 +92,18 @@ fn assert_contract(dir: &Path, result: &XianyuExportResult) {
     }
 }
 
+/// 在图片文件夹里写 `folder/name`。
+fn put(dir: &Path, rel: &str, bytes: &[u8]) {
+    let path = dir.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
 #[test]
 fn product_template_with_images_is_byte_exact() {
     let dir = folder("golden");
-    fs::write(dir.join("资源A.jpg"), b"AAAA").unwrap();
-    fs::write(dir.join("资源B.PNG"), b"BB").unwrap();
+    put(&dir, "0/0.jpg", b"AAAA");
+    put(&dir, "1/0.PNG", b"BB");
     let links = vec![
         link("资源A", "https://pan.quark.cn/s/a", Some("x1")),
         link("资源B", "https://pan.quark.cn/s/b", None),
@@ -102,10 +112,11 @@ fn product_template_with_images_is_byte_exact() {
     ];
     let result = build_export_from_dir(&links, &options(XianyuTarget::ProductTemplate), dir.to_str().unwrap()).unwrap();
     assert_eq!(result.files.len(), 1);
+    // 图片按商品位置对应：第 0 个商品用 0/，第 1 个用 1/；第 2、3 个没有文件夹
     let expected = "\u{feff}模板名称,标题,描述,价格,库存,邮费模式,图片,付款发货启用,付款发货内容,变量.link,变量.code\r\n\
 \"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"images/001.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/a\",\"x1\"\r\n\
 \"资源B\",\"资源B\",\"\",\"9.9\",\"5\",\"none\",\"images/002.png\",\"是\",\"T7\",\"https://pan.quark.cn/s/b\",\"\"\r\n\
-\"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"images/001.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/a2\",\"x2\"\r\n\
+\"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"\",\"是\",\"T7\",\"https://pan.quark.cn/s/a2\",\"x2\"\r\n\
 \"没有图\",\"没有图\",\"\",\"9.9\",\"5\",\"none\",\"\",\"是\",\"T7\",\"https://pan.quark.cn/s/c\",\"x3\"\r\n";
     assert_eq!(result.files[0].content, expected);
     assert_eq!(result.files[0].file_name, "fixture-商品模板.csv");
@@ -120,9 +131,22 @@ fn product_template_with_images_is_byte_exact() {
 }
 
 #[test]
+fn several_images_per_product_use_semicolons_and_stay_in_the_archive() {
+    let dir = folder("multi");
+    put(&dir, "0/0.jpg", b"a");
+    put(&dir, "0/1.jpg", b"b");
+    put(&dir, "0/2.png", b"c");
+    let mut opts = options(XianyuTarget::ProductTemplate);
+    opts.image_numbers = Some("0-2".into());
+    let result = build_export_from_dir(&[link("甲", "https://x/1", None)], &opts, dir.to_str().unwrap()).unwrap();
+    assert!(result.files[0].content.contains("\"images/001.jpg;images/002.jpg;images/003.png\""));
+    assert_contract(&dir, &result);
+}
+
+#[test]
 fn listing_uses_account_column_and_the_same_image_contract() {
     let dir = folder("listing");
-    fs::write(dir.join("a.webp"), b"w").unwrap();
+    put(&dir, "0/0.webp", b"w");
     let result =
         build_export_from_dir(&[link("a", "https://x/a", Some("c"))], &options(XianyuTarget::Listing), dir.to_str().unwrap()).unwrap();
     let content = &result.files[0].content;
@@ -133,14 +157,14 @@ fn listing_uses_account_column_and_the_same_image_contract() {
 }
 
 #[test]
-fn awkward_titles_stay_safe_and_still_match_their_images() {
+fn awkward_titles_stay_safe_and_images_follow_position_not_title() {
     let dir = folder("awkward");
-    fs::write(dir.join("a-b.jpg"), b"1").unwrap(); // 标题 a/b
-    fs::write(dir.join("=cmd.png"), b"2").unwrap(); // 标题以 = 开头
+    put(&dir, "0/0.jpg", b"1");
+    put(&dir, "1/0.png", b"2");
     let links = vec![link("a/b", "https://x/1", None), link("=cmd", "https://x/2", None), link("换行\n标题", "https://x/3", None)];
     let result = build_export_from_dir(&links, &options(XianyuTarget::ProductTemplate), dir.to_str().unwrap()).unwrap();
     let content = &result.files[0].content;
-    // 公式注入：以 = 开头的单元格加 ' 前缀；图片列仍是安全的相对路径
+    // 公式注入：以 = 开头的单元格加 ' 前缀；图片列仍是安全的相对路径，与标题里的字符无关
     assert!(content.contains("\"'=cmd\""));
     assert!(content.contains("\"images/001.jpg\"") && content.contains("\"images/002.png\""));
     // 含换行的标题留在引号里，不会拆成两行数据
@@ -152,7 +176,7 @@ fn awkward_titles_stay_safe_and_still_match_their_images() {
 fn large_exports_split_with_each_csv_owning_its_own_archive() {
     let dir = folder("split");
     for n in 0..310 {
-        fs::write(dir.join(format!("t{n}.jpg")), [n as u8]).unwrap();
+        put(&dir, &format!("{n}/0.jpg"), &[n as u8]);
     }
     let links: Vec<_> = (0..310).map(|n| link(&format!("t{n}"), &format!("https://x/{n}"), Some("c"))).collect();
     let result = build_export_from_dir(&links, &options(XianyuTarget::ProductTemplate), dir.to_str().unwrap()).unwrap();
@@ -162,13 +186,14 @@ fn large_exports_split_with_each_csv_owning_its_own_archive() {
     let second = result.files[1].archive.as_ref().unwrap();
     assert_eq!(second.entries.len(), 10);
     assert_eq!(second.entries[0].zip_path, "images/001.jpg");
+    assert_eq!(second.entries[0].file_name, "300/0.jpg");
     assert_contract(&dir, &result);
 }
 
 #[test]
 fn public_url_rows_and_missing_folder_behave() {
     let dir = folder("fallback");
-    fs::write(dir.join("a.jpg"), b"1").unwrap();
+    put(&dir, "0/0.jpg", b"1");
     let mut opts = options(XianyuTarget::ProductTemplate);
     opts.image_url = Some("https://img.example/default.jpg".into());
     let result = build_export_from_dir(&[link("a", "https://x/a", None), link("b", "https://x/b", None)], &opts, dir.to_str().unwrap()).unwrap();
@@ -185,8 +210,8 @@ fn write_import_fixture_for_the_helper_gate() {
     let _ = fs::remove_dir_all(&out);
     let pics = out.join("pics");
     fs::create_dir_all(&pics).unwrap();
-    for (name, rgb) in [("Python 入门课.png", [200u8, 30, 30]), ("设计素材合集.PNG", [30, 30, 200])] {
-        fs::write(pics.join(name), tiny_png(rgb)).unwrap();
+    for (name, rgb) in [("0/0.png", [200u8, 30, 30]), ("1/0.PNG", [30, 30, 200])] {
+        put(&pics, name, &tiny_png(rgb));
     }
     let links = vec![
         link("Python 入门课", "https://pan.quark.cn/s/aaa", Some("ab12")),
@@ -243,14 +268,14 @@ fn tiny_png(rgb: [u8; 3]) -> Vec<u8> {
     png
 }
 
-/// 十万条链接配十万张图片也要在可接受的时间内完成（图片匹配曾是逐条线性扫描，是平方级的）。
+/// 十万条链接配十万张图片也要在可接受的时间内完成（按序号一次哈希查找，不能退化成逐条线性扫描）。
 #[test]
 fn a_hundred_thousand_links_with_a_hundred_thousand_images_stay_fast() {
     use super::images::ImageFile;
     use super::xianyu::build_xianyu_export_with_images;
     let n = 100_000;
     let images: Vec<ImageFile> = (0..n)
-        .map(|i| ImageFile { file_name: format!("资源 {i}.jpg"), stem: format!("资源 {i}"), ext: "jpg".into(), size: 10 })
+        .map(|i| ImageFile { file_name: format!("{i}/0.jpg"), folder: i as u32, number: 0, ext: "jpg".into(), size: 10 })
         .collect();
     let links: Vec<_> = (0..n).map(|i| link(&format!("资源 {i}"), &format!("https://x/{i}"), Some("c"))).collect();
     let started = std::time::Instant::now();

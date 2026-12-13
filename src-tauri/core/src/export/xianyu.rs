@@ -12,7 +12,7 @@ use url::Url;
 use crate::types::Provider;
 
 use super::images::{
-    summary, ArchiveEntry, ArchivePlan, ImageFile, ImageIndex, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES,
+    parse_numbers, summary, ArchiveEntry, ArchivePlan, ImageFile, ImageIndex, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES,
 };
 
 /// 卡密组批量创建每个文件最多的行数（闲鱼助手 `maxCardBatchRows`）。
@@ -76,6 +76,9 @@ pub struct XianyuExportOptions {
     /// 商品图片地址；闲鱼助手要求必填。
     #[serde(default)]
     pub image_url: Option<String>,
+    /// 使用图片文件夹时，每个商品用哪几张图：`0`、`0,1,2`、`0-2`；留空只用 `0`。
+    #[serde(default)]
+    pub image_numbers: Option<String>,
     /// 闲鱼助手里的发货模板 ID，写成 `T<id>`。
     #[serde(default)]
     pub delivery_template_id: Option<String>,
@@ -123,7 +126,22 @@ pub struct XianyuExportResult {
     pub skipped: Vec<SkippedLink>,
     /// 需要用户留意的提示。
     pub warnings: Vec<String>,
+    /// 前几个导出的商品：序号（图片子文件夹名）与标题，帮用户把图片放进对应的文件夹。
+    pub first_rows: Vec<RowPreview>,
 }
+
+/// 导出文件里的一个商品。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowPreview {
+    /// 商品序号：从 0 开始，按导出文件里的顺序（跨文件连续）。
+    pub index: usize,
+    /// 标题。
+    pub title: String,
+}
+
+/// 预览里列出的商品个数。
+const PREVIEW_ROWS: usize = 8;
 
 fn provider_label(provider: Provider) -> &'static str {
     match provider {
@@ -254,8 +272,8 @@ pub fn build_xianyu_export(
     build_xianyu_export_with_images(links, options, None)
 }
 
-/// 同 [`build_xianyu_export`]；`images` 为本机图片文件夹里的图片时，按标题找同名图片，每个 CSV 配一个图片 ZIP，
-/// 找不到同名图片的行回落到公共图片地址。
+/// 同 [`build_xianyu_export`]；`images` 为本机图片文件夹里的图片时，按商品序号找它的图片（`序号/编号.jpg`），
+/// 每个 CSV 配一个图片 ZIP，找不到图片的行回落到商品图片网址。
 pub fn build_xianyu_export_with_images(
     links: &[ExportLink],
     options: &XianyuExportOptions,
@@ -279,11 +297,13 @@ pub fn build_xianyu_export_with_images(
     let account_id = trimmed(&options.account_id);
 
     let index = ImageIndex::new(images.unwrap_or(&[]));
+    let numbers = parse_numbers(trimmed(&options.image_numbers))?;
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     // 与 rows 一一对应：该行匹配到的图片（在 `images` 里的下标）。
-    let mut row_images: Vec<Option<usize>> = Vec::new();
+    let mut row_images: Vec<Vec<usize>> = Vec::new();
+    let mut titles: Vec<String> = Vec::new();
     let mut unmatched: Vec<String> = Vec::new();
     let mut without_code = 0usize;
 
@@ -303,12 +323,16 @@ pub fn build_xianyu_export_with_images(
             without_code += 1;
         }
         let delivery_enabled = if template_id.is_empty() { "否" } else { "是" };
-        let matched = match (target, images) {
-            (XianyuTarget::CardBatch, _) | (_, None) => None,
+        // 商品序号 = 它在导出文件里的位置（从 0 开始）。
+        let position = rows.len();
+        let matched: Vec<usize> = match (target, images) {
+            (XianyuTarget::CardBatch, _) | (_, None) => Vec::new(),
             (_, Some(_)) => {
-                let found = index.find(title);
-                if found.is_none() && image.is_empty() {
-                    unmatched.push(title.to_string());
+                let found: Vec<usize> = u32::try_from(position)
+                    .map(|folder| numbers.iter().filter_map(|&number| index.find(folder, number)).collect())
+                    .unwrap_or_default();
+                if found.is_empty() && image.is_empty() {
+                    unmatched.push(format!("{position}（{title}）"));
                 }
                 found
             }
@@ -354,7 +378,10 @@ pub fn build_xianyu_export_with_images(
         };
         rows.push(row);
         row_images.push(matched);
+        titles.push(title.to_string());
     }
+    let first_rows: Vec<RowPreview> =
+        titles.iter().take(PREVIEW_ROWS).enumerate().map(|(index, title)| RowPreview { index, title: title.clone() }).collect();
 
     if target != XianyuTarget::CardBatch {
         if price.is_empty() {
@@ -366,7 +393,7 @@ pub fn build_xianyu_export_with_images(
             }
             Some(_) if !unmatched.is_empty() => {
                 warnings.push(format!(
-                    "{} 条没有找到与标题同名的图片，且未填写公共图片地址，图片列为空：{}",
+                    "{} 个商品没有找到图片（序号文件夹里没有所选编号的图片），且未填写商品图片网址，图片列为空，序号：{}",
                     unmatched.len(),
                     summary(&unmatched)
                 ));
@@ -414,18 +441,18 @@ pub fn build_xianyu_export_with_images(
     let mut used: HashSet<usize> = HashSet::new();
     let mut bytes = 0u64;
     for (index, matched) in row_images.iter().enumerate() {
-        let extra = matched.filter(|image| !used.contains(image));
-        let extra_bytes = extra.map_or(0, |image| list[image].size);
+        let fresh: Vec<usize> = matched.iter().copied().filter(|image| !used.contains(image)).collect();
+        let extra_bytes: u64 = fresh.iter().map(|&image| list[image].size).sum();
         let full = current.len() >= limit
-            || (extra.is_some() && !current.is_empty() && (used.len() >= MAX_ARCHIVE_ENTRIES || bytes + extra_bytes > MAX_ARCHIVE_BYTES));
+            || (!fresh.is_empty() && !current.is_empty() && (used.len() + fresh.len() > MAX_ARCHIVE_ENTRIES || bytes + extra_bytes > MAX_ARCHIVE_BYTES));
         if full {
             chunks.push(std::mem::take(&mut current));
             used.clear();
             bytes = 0;
         }
-        if let Some(image) = matched {
-            if used.insert(*image) {
-                bytes += list[*image].size;
+        for &image in matched {
+            if used.insert(image) {
+                bytes += list[image].size;
             }
         }
         current.push(index);
@@ -443,26 +470,33 @@ pub fn build_xianyu_export_with_images(
         let mut order: HashMap<usize, usize> = HashMap::new();
         let mut archive_bytes = 0u64;
         for (row, &index) in chunk_rows.iter_mut().zip(chunk) {
-            let Some(image) = row_images[index] else { continue };
-            let position = match order.get(&image) {
-                Some(position) => *position,
-                None => {
-                    order.insert(image, order.len());
-                    archive_bytes += list[image].size;
-                    entries.push(ArchiveEntry {
-                        zip_path: format!("images/{:03}.{}", order.len(), list[image].ext),
-                        file_name: list[image].file_name.clone(),
-                    });
-                    order.len() - 1
-                }
-            };
-            row[image_column] = entries[position].zip_path.clone();
+            if row_images[index].is_empty() {
+                continue;
+            }
+            let mut paths: Vec<String> = Vec::new();
+            for &image in &row_images[index] {
+                let position = match order.get(&image) {
+                    Some(position) => *position,
+                    None => {
+                        order.insert(image, order.len());
+                        archive_bytes += list[image].size;
+                        entries.push(ArchiveEntry {
+                            zip_path: format!("images/{:03}.{}", order.len(), list[image].ext),
+                            file_name: list[image].file_name.clone(),
+                        });
+                        order.len() - 1
+                    }
+                };
+                paths.push(entries[position].zip_path.clone());
+            }
+            // 多张图片用英文分号隔开（导入时的写法）。
+            row[image_column] = paths.join(";");
         }
         let archive = (!entries.is_empty()).then(|| ArchivePlan { file_name: format!("{base}-图片.zip"), entries, bytes: archive_bytes });
         files.push(ExportFile { file_name: format!("{base}.csv"), content: csv_text(header, &chunk_rows), rows: chunk.len(), archive });
     }
 
-    Ok(XianyuExportResult { files, exported, skipped, warnings })
+    Ok(XianyuExportResult { files, exported, skipped, warnings, first_rows })
 }
 
 #[cfg(test)]
@@ -652,23 +686,22 @@ mod tests {
         assert_eq!(safe_stem(None), "Ydisks-虚拟商品");
     }
 
-    fn synthetic(name: &str, size: u64) -> ImageFile {
-        let (stem, ext) = name.rsplit_once('.').unwrap();
-        ImageFile { file_name: name.into(), stem: stem.into(), ext: ext.into(), size }
+    /// 商品 `folder` 的第 `number` 张图。
+    fn synthetic(folder: u32, number: u32, ext: &str, size: u64) -> ImageFile {
+        ImageFile { file_name: format!("{folder}/{number}.{ext}"), folder, number, ext: ext.into(), size }
     }
 
     #[test]
     fn archives_are_split_by_entry_count_and_byte_budget() {
         // 超过 450 张：商品模板每片最多 300 行，同时每个 ZIP 最多 450 张
-        let titles: Vec<String> = (0..460).map(|n| format!("t{n}")).collect();
-        let images: Vec<ImageFile> = titles.iter().map(|t| synthetic(&format!("{t}.jpg"), 10)).collect();
-        let links: Vec<ExportLink> = titles.iter().map(|t| link(t, Provider::Quark, "https://a")).collect();
+        let images: Vec<ImageFile> = (0..460).map(|n| synthetic(n, 0, "jpg", 10)).collect();
+        let links: Vec<ExportLink> = (0..460).map(|n| link(&format!("t{n}"), Provider::Quark, "https://a")).collect();
         let mut options = opts(XianyuTarget::ProductTemplate);
         options.price = Some("1".into());
         let result = build_xianyu_export_with_images(&links, &options, Some(&images)).unwrap();
         assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![300, 160]);
         // 大图：每张 30 MiB，一个 ZIP 最多放两张
-        let big: Vec<ImageFile> = (0..3).map(|n| synthetic(&format!("g{n}.png"), 30 << 20)).collect();
+        let big: Vec<ImageFile> = (0..3).map(|n| synthetic(n, 0, "png", 30 << 20)).collect();
         let links: Vec<ExportLink> = (0..3).map(|n| link(&format!("g{n}"), Provider::Quark, "https://a")).collect();
         let result = build_xianyu_export_with_images(&links, &options, Some(&big)).unwrap();
         assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![2, 1]);
@@ -676,12 +709,17 @@ mod tests {
         assert_eq!(result.files[1].archive.as_ref().unwrap().file_name, "Ydisks-虚拟商品-商品模板-2-图片.zip");
         // 第二片重新从 001 开始编号
         assert!(result.files[1].content.contains("images/001.png"));
-        // 没有同名图片的行不占 ZIP 名额
+        // 没有图片的行不占 ZIP 名额
         let none = build_xianyu_export_with_images(&links, &options, Some(&[])).unwrap();
         assert!(none.files[0].archive.is_none());
         // 单行就超过预算时不会产生空片
-        let huge = vec![synthetic("g0.png", 90 << 20)];
+        let huge = vec![synthetic(0, 0, "png", 90 << 20)];
         let result = build_xianyu_export_with_images(&links[..1], &options, Some(&huge)).unwrap();
         assert_eq!(result.files.len(), 1);
+        // 一个商品用多张图：按张数与大小一起算预算（每个商品两张 30 MiB，一个 ZIP 放不下两个商品）
+        options.image_numbers = Some("0,1".into());
+        let pairs: Vec<ImageFile> = (0..2).flat_map(|n| (0..2).map(move |k| synthetic(n, k, "png", 20 << 20))).collect();
+        let result = build_xianyu_export_with_images(&links[..2], &options, Some(&pairs)).unwrap();
+        assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![1, 1]);
     }
 }

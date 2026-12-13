@@ -20,7 +20,7 @@ const links: ExportLink[] = [
 ];
 const result = (patch: Partial<XianyuExportResult> = {}): XianyuExportResult => ({
   files: [{ fileName: 'a.csv', content: 'x', rows: 1 }, { fileName: 'b.csv', content: 'y', rows: 1 }],
-  exported: 2, skipped: [], warnings: [], ...patch,
+  exported: 2, skipped: [], warnings: [], firstRows: [], ...patch,
 });
 
 beforeEach(() => {
@@ -208,13 +208,17 @@ describe('XianyuExportModal', () => {
 
   it('选择图片文件夹后带着文件夹重新生成，保存时把 CSV 和图片压缩包一起存', async () => {
     const archive = { fileName: 'a-图片.zip', entries: [{ zipPath: 'images/001.jpg', fileName: 'A.jpg' }], bytes: 4 };
-    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: [{ fileName: 'a.csv', content: 'x', rows: 1, archive }, { fileName: 'b.csv', content: 'y', rows: 1, archive: null }], exported: 2 }));
+    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: [{ fileName: 'a.csv', content: 'x', rows: 1, archive }, { fileName: 'b.csv', content: 'y', rows: 1, archive: null }], exported: 2, firstRows: [{ index: 0, title: 'A' }, { index: 1, title: 'B' }] }));
     render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
     await screen.findByText(/将导出 2 条/);
     fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
     expect(await screen.findByText('/pics')).toBeTruthy();
     await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[2]).toBe('/pics'));
-    expect(await screen.findByText(/按标题匹配到 1 张图片/)).toBeTruthy();
+    expect(await screen.findByText(/按商品序号匹配到 1 张图片/)).toBeTruthy();
+    // 提示出前几个商品对应的文件夹序号；可以选用多张图
+    expect(await screen.findByText(/0 = A；1 = B/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/每个商品用哪几张图/), { target: { value: '0-1' } });
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.at(-1)?.[1].imageNumbers).toBe('0-1'));
     fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
     expect(await screen.findByText('已保存 2 个文件')).toBeTruthy();
     expect(readExportArchive).toHaveBeenCalledWith('/pics', archive.entries);

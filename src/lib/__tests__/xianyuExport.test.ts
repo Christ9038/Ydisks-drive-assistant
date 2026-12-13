@@ -52,6 +52,6 @@ describe('选项', () => {
 
   it('三个目标都登记了导入位置', () => {
     expect(XIANYU_TARGETS.map((target) => target.value).sort()).toEqual(['card_batch', 'listing', 'product_template']);
-    expect(XIANYU_TARGETS.every((target) => target.where.includes('→'))).toBe(true);
+    expect(XIANYU_TARGETS.map((target) => target.label)).toEqual(['商品模板', '卡密组', '批量铺货']);
   });
 });
