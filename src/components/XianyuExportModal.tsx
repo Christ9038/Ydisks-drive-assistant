@@ -1,12 +1,13 @@
 //! 导出为虚拟商品弹窗：选择目标与默认值，预览结果，保存文件。
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { XCircle } from 'lucide-react';
 
 import { buildXianyuExport, isTauriRuntime, pickImageFolder, readExportArchive, saveBinaryFile, saveExportFiles, saveTextFile } from '../lib/bridge';
 import {
   DELIVERY_TEMPLATE_EXAMPLE,
   XIANYU_TARGETS,
+  BROWSER_FILE_LIMIT,
   FOLDER_SAVE_THRESHOLD,
   defaultXianyuOptions,
   parseStock,
@@ -52,13 +53,25 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
     return () => { alive = false; clearTimeout(timer); };
   }, [links, options, imageDir, info.needsProduct]);
 
+  // 保存期间选项可能又变了、预览已重新生成：保存完只记录“当时那一份”的结果，不能把新结果里同名文件也标成已保存。
+  const resultRef = useRef(result);
+  resultRef.current = result;
+
   const pending = result?.files.filter((file) => !savedNames.includes(file.fileName)) ?? [];
 
   const save = async () => {
     if (!result || building || pending.length === 0) return;
+    const desktop = isTauriRuntime();
+    if (!desktop && pending.length > BROWSER_FILE_LIMIT) {
+      setError(`共 ${pending.length} 个文件，浏览器一次下载太多会被拦截。请使用桌面版整批保存，或减少导出的条数。`);
+      return;
+    }
+    if (pending.some((file) => file.archive) && !imageDir) {
+      setError('商品图片文件夹丢失，请重新选择图片文件夹');
+      return;
+    }
     setSaving(true);
     setNotice('');
-    const desktop = isTauriRuntime();
     const done: string[] = [];
     let where = '';
     try {
@@ -87,8 +100,13 @@ export function XianyuExportModal({ links: initialLinks, fileStem, onClose }: {
       setError((failure as Error).message);
     } finally {
       const all = [...savedNames, ...done];
-      setSavedNames(all);
+      const same = resultRef.current === result;
+      if (same) setSavedNames(all);
       setSaving(false);
+      if (!same) {
+        setNotice('保存期间导出设置已改变，已保存的是改动之前的文件，请重新保存');
+        return;
+      }
       const left = result.files.length - all.length;
       setNotice(left === 0 ? `已保存 ${all.length} 个文件${where}` : `已保存 ${all.length} 个文件，还剩 ${left} 个未保存，可再点“保存剩余文件”`);
     }

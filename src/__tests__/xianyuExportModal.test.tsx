@@ -77,6 +77,40 @@ describe('XianyuExportModal', () => {
     expect(await screen.findByText('已保存 2 个文件')).toBeTruthy();
   });
 
+  it('浏览器里文件太多时不下载，提示改用桌面版', async () => {
+    vi.mocked(isTauriRuntime).mockReturnValue(false);
+    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: Array.from({ length: 21 }, (_, n) => ({ fileName: `f${n}.csv`, content: 'x', rows: 1 })) }));
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
+    expect(await screen.findByText(/浏览器一次下载太多会被拦截/)).toBeTruthy();
+    expect(saveTextFile).not.toHaveBeenCalled();
+  });
+
+  it('结果带图片压缩包却没有图片文件夹时不保存', async () => {
+    const archive = { fileName: 'a-图片.zip', entries: [{ zipPath: 'images/001.jpg', fileName: 'A.jpg' }], bytes: 4 };
+    vi.mocked(buildXianyuExport).mockResolvedValue(result({ files: [{ fileName: 'a.csv', content: 'x', rows: 1, archive }] }));
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
+    expect(await screen.findByText('商品图片文件夹丢失，请重新选择图片文件夹')).toBeTruthy();
+    expect(saveTextFile).not.toHaveBeenCalled();
+  });
+
+  it('保存期间选项变了：不把新预览里同名文件标成已保存', async () => {
+    let finish: (path: string) => void = () => {};
+    vi.mocked(saveTextFile).mockReset().mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })).mockResolvedValue('/tmp/x');
+    vi.mocked(buildXianyuExport).mockReset().mockImplementation(async () => result());
+    render(<XianyuExportModal links={links} fileStem="stem" onClose={() => {}} />);
+    await screen.findByText(/将导出 2 条/);
+    fireEvent.click(screen.getByRole('button', { name: '保存文件' }));
+    await waitFor(() => expect(saveTextFile).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: '9.9' } });
+    await waitFor(() => expect(vi.mocked(buildXianyuExport).mock.calls.length).toBeGreaterThan(1));
+    finish('/tmp/a.csv');
+    expect(await screen.findByText(/保存期间导出设置已改变/)).toBeTruthy();
+  });
+
   it('重新生成期间不能保存，打开后父组件换了 links 也不会重新生成', async () => {
     let release: (value: XianyuExportResult) => void = () => {};
     vi.mocked(buildXianyuExport).mockReset().mockResolvedValueOnce(result()).mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
