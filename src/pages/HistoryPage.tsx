@@ -10,8 +10,6 @@ import type { HistoryRecord } from '../lib/types';
 import { useStatusBar } from '../AppContext';
 import { EmptyState, FilterBar, Metric, StatCard, StatusPill } from '../components/ui';
 import { BatchLogPanel, ResultsTable } from '../components/tables';
-import { XianyuExportModal } from '../components/XianyuExportModal';
-import { queueItemsToExportLinks } from '../lib/xianyuExport';
 
 const historyProviderLabel = (history: HistoryRecord) => {
   const provider = history.items.find((item) => item.provider !== 'unknown')?.provider;
@@ -33,7 +31,6 @@ export function HistoryPage({ accounts, histories, onExport }: {
 }) {
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   const selectedHistory = histories.find((history) => history.id === selectedHistoryId);
-  const [exportingXianyu, setExportingXianyu] = useState(false);
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
   const successCount = histories.filter((history) => history.status === 'success').length;
@@ -71,18 +68,7 @@ export function HistoryPage({ accounts, histories, onExport }: {
             <Archive size={18} />
             导出 CSV
           </button>
-          <button className="ghost-button" type="button" onClick={() => setExportingXianyu(true)}>
-            <Archive size={18} />
-            导出为虚拟商品
-          </button>
         </div>
-        {exportingXianyu ? (
-          <XianyuExportModal
-            links={queueItemsToExportLinks(selectedHistory.items)}
-            fileStem={`Ydisks-虚拟商品-${selectedHistory.createdAt.replace(/[^\d]/g, '').slice(0, 12) || 'history'}`}
-            onClose={() => setExportingXianyu(false)}
-          />
-        ) : null}
         <ResultsTable items={selectedHistory.items} />
         {selectedHistory.logs?.length ? <BatchLogPanel logs={selectedHistory.logs} /> : null}
       </div>
