@@ -134,7 +134,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let _ = std::fs::remove_dir_all(root);
     }
 }

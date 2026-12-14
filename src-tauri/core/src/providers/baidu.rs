@@ -558,6 +558,17 @@ pub async fn transfer_baidu_share(
     target_folder_ref: &str,
     title: &str,
 ) -> Result<ProviderTransferResult, BackendClientError> {
+    transfer_baidu_share_with(cookie, source_url, target_folder_ref, title, None).await
+}
+
+/// 同 [`transfer_baidu_share`]，存入后、建分享前调用 `pre_share`，用它返回的 ID 建分享。
+pub async fn transfer_baidu_share_with(
+    cookie: &str,
+    source_url: &str,
+    target_folder_ref: &str,
+    title: &str,
+    pre_share: Option<&super::PreShare>,
+) -> Result<ProviderTransferResult, BackendClientError> {
     let share = baidu_read_share(cookie, source_url).await?;
     let pwd = extract_query_param(source_url, "pwd").unwrap_or_default();
     let share_pwd = if pwd.len() >= 4 {
@@ -679,6 +690,9 @@ pub async fn transfer_baidu_share(
         ));
     }
 
+    if let Some(pre_share) = pre_share {
+        share_fids = pre_share(share_fids).await?;
+    }
     let share_url = baidu_create_share(&session_cookie, &bdstoken, &share_fids, &share_pwd).await?;
 
     Ok(ProviderTransferResult {

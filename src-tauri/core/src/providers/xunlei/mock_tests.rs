@@ -175,3 +175,38 @@ async fn without_a_trace_only_files_named_like_the_source_are_shared() {
     assert_eq!("xunlei_share_create", error.stage);
     assert!(server.requests_to(SHARE).iter().all(|r| r.method == "GET"));
 }
+
+fn add_ad_file(fids: Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, BackendClientError>> + Send>> {
+    Box::pin(async move {
+        let mut fids = fids;
+        fids.push("ad-9".to_string());
+        Ok(fids)
+    })
+}
+
+fn failing_pre_share(_fids: Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, BackendClientError>> + Send>> {
+    Box::pin(async { Err(backend_error("pre_share", -9, "钩子失败")) })
+}
+
+#[tokio::test]
+async fn pre_share_decides_which_files_are_shared() {
+    let server = happy_server().await;
+    let pre: &crate::providers::PreShare = &add_ad_file;
+    let result = server
+        .run(transfer_xunlei_share_with(&credential(), "https://pan.xunlei.com/s/VOshare?pwd=ab12", "xunlei:parent_id:dir-7", "合集", Some(pre)))
+        .await
+        .unwrap();
+    assert_eq!(vec!["new-a".to_string(), "new-b".to_string(), "ad-9".to_string()], result.saved_fids);
+    let create = server.requests_to(SHARE).into_iter().find(|r| r.method == "POST").unwrap().json();
+    assert_eq!(json!(["new-a", "new-b", "ad-9"]), create["file_ids"]);
+
+    // 钩子报错：转存失败，不建分享。
+    let server = happy_server().await;
+    let pre: &crate::providers::PreShare = &failing_pre_share;
+    let error = server
+        .run(transfer_xunlei_share_with(&credential(), "https://pan.xunlei.com/s/VOshare?pwd=ab12", "", "合集", Some(pre)))
+        .await
+        .unwrap_err();
+    assert_eq!("钩子失败", error.message);
+    assert!(server.requests_to(SHARE).iter().all(|r| r.method == "GET"));
+}

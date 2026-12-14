@@ -294,6 +294,9 @@ pub struct Batch {
     /// 短链渠道目标。
     #[serde(default)]
     pub short_link_targets: Vec<ShortLinkTarget>,
+    /// 宿主附加的不透明数据（引擎不解释，只原样保存并交给 [`super::ShareHook`]）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Value>,
 }
 
 /// 历史结果。
@@ -353,4 +356,7 @@ pub struct BatchDraft {
     pub executable: usize,
     /// 超出额度需等待的数量。
     pub waiting_quota: i64,
+    /// 宿主附加的不透明数据，创建批次时原样复制到批次上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Value>,
 }

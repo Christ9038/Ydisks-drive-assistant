@@ -56,6 +56,13 @@ pub fn migrate(conn: &Connection) -> Result<(), BackendClientError> {
             .map_err(crate::error::fail_with("db", -7, "写入数据库版本失败："))?;
         tracing::info!("数据库已迁移到版本 3");
     }
+    if current < 4 {
+        conn.execute_batch(schema::SCHEMA_V4)
+            .map_err(crate::error::fail_with("db", -7, "迁移批次附加数据失败："))?;
+        conn.execute_batch("PRAGMA user_version = 4")
+            .map_err(crate::error::fail_with("db", -7, "写入数据库版本失败："))?;
+        tracing::info!("数据库已迁移到版本 4");
+    }
     Ok(())
 }
 
@@ -236,7 +243,7 @@ mod migration_tests {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(
             account_repo::find_account(&conn, "q1")
                 .unwrap()

@@ -5,7 +5,8 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use crate::http::mock::{MockResponse, MockServer};
-use crate::providers::baidu::{baidu_create_share, transfer_baidu_share};
+use crate::providers::baidu::{baidu_create_share, transfer_baidu_share, transfer_baidu_share_with};
+use crate::providers::PreShare;
 use crate::providers::quark::{quark_create_share, transfer_quark_share};
 
 const QUARK_TOKEN: &str = "https://drive-h.quark.cn/1/clouddrive/share/sharepage/token";
@@ -722,4 +723,60 @@ async fn dispatchers_cover_quark_and_xunlei_too() {
     // 列文件：目录接口没返回文件列表时报错。
     server.on_seq("GET", XUNLEI_FILES, vec![json!({ "files": [] }), json!({ "message": "维护中" })]);
     assert_eq!("维护中", server.run(list_entries(Provider::Xunlei, &xunlei_credential(), "")).await.unwrap_err().message);
+}
+
+/// 把 `ad-9` 加进要分享的文件。
+fn add_ad_file(fids: Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, crate::error::BackendClientError>> + Send>> {
+    Box::pin(async move {
+        let mut fids = fids;
+        fids.push("ad-9".to_string());
+        Ok(fids)
+    })
+}
+
+fn failing_pre_share(_fids: Vec<String>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, crate::error::BackendClientError>> + Send>> {
+    Box::pin(async { Err(crate::error::backend_error("pre_share", -9, "钩子失败")) })
+}
+
+#[tokio::test]
+async fn quark_pre_share_decides_which_files_are_shared() {
+    let server = quark_happy_server().await;
+    let pre: &PreShare = &add_ad_file;
+    let result = server
+        .run(crate::providers::quark::transfer_quark_share_with("c=1", "https://pan.quark.cn/s/abc", "0", "t", Some(pre)))
+        .await
+        .unwrap();
+    assert_eq!(vec!["n1".to_string(), "n2".to_string(), "ad-9".to_string()], result.saved_fids);
+    assert_eq!(json!(["n1", "n2", "ad-9"]), server.only(QUARK_SHARE).json()["fid_list"]);
+
+    // 钩子报错：转存失败，不建分享。
+    let server = quark_happy_server().await;
+    let pre: &PreShare = &failing_pre_share;
+    let error = server
+        .run(crate::providers::quark::transfer_quark_share_with("c=1", "https://pan.quark.cn/s/abc", "0", "t", Some(pre)))
+        .await
+        .unwrap_err();
+    assert_eq!("钩子失败", error.message);
+    assert!(server.requests_to(QUARK_SHARE).is_empty());
+}
+
+#[tokio::test]
+async fn baidu_pre_share_decides_which_files_are_shared() {
+    let server = baidu_happy_server().await;
+    let pre: &PreShare = &add_ad_file;
+    let result = server
+        .run(transfer_baidu_share_with("BDUSS=u1", "https://pan.baidu.com/s/1abcDEF?pwd=9x8y", "/", "合集", Some(pre)))
+        .await
+        .unwrap();
+    assert_eq!(vec!["901".to_string(), "902".to_string(), "ad-9".to_string()], result.saved_fids);
+    assert_eq!(Some(r#"["901","902","ad-9"]"#.to_string()), server.only(BAIDU_PSET).form("fid_list"));
+
+    let server = baidu_happy_server().await;
+    let pre: &PreShare = &failing_pre_share;
+    let error = server
+        .run(transfer_baidu_share_with("BDUSS=u1", "https://pan.baidu.com/s/1abcDEF?pwd=9x8y", "/", "合集", Some(pre)))
+        .await
+        .unwrap_err();
+    assert_eq!("钩子失败", error.message);
+    assert!(server.requests_to(BAIDU_PSET).is_empty());
 }

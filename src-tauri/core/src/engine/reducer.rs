@@ -610,6 +610,7 @@ pub fn create_batch(draft: &BatchDraft, existing: &[Batch]) -> Batch {
         local_engine: true,
         logs: vec![make_log(tone, log_message, None)],
         short_link_targets: draft.short_link_targets.clone(),
+        extensions: draft.extensions.clone(),
         items: create_queue_items(draft, status),
     }
 }
@@ -718,6 +719,7 @@ mod tests {
             items,
             logs: vec![],
             short_link_targets: vec![],
+            extensions: None,
         }
     }
     fn target(id: &str) -> ShortLinkTarget {
@@ -1068,6 +1070,7 @@ mod tests {
             ydisks_account_name: "Y".into(),
             target_folder_ref: "r".into(),
             short_link_targets: vec![],
+            extensions: None,
             resources: (0..3)
                 .map(|i| ImportItem {
                     id: format!("I-{i}"),

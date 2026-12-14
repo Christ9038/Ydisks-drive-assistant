@@ -7,13 +7,13 @@ use crate::db::models::{BatchRow, HistoryRow};
 use crate::error::BackendClientError;
 
 /// 批次表查询 / 映射所用的全部列，按行顺序与 [`row_to_batch`] 的索引一一对应。
-const BATCH_COLUMNS: &str = "id, status, provider, provider_account_id, provider_account_name, ydisks_account_id, ydisks_account_name, target_folder_ref, short_link_target_count, total, completed, current_index, queue_position, retrying, waiting_quota, progress, current_step, local_engine, items_json, logs_json, short_link_targets_json, created_at, updated_at";
+const BATCH_COLUMNS: &str = "id, status, provider, provider_account_id, provider_account_name, ydisks_account_id, ydisks_account_name, target_folder_ref, short_link_target_count, total, completed, current_index, queue_position, retrying, waiting_quota, progress, current_step, local_engine, items_json, logs_json, short_link_targets_json, extensions_json, created_at, updated_at";
 
 /// 插入或按 `id` 更新批次（UPSERT），进度/状态/JSON 等字段覆盖写入，`updated_at` 自动刷新。
 pub fn save_batch(conn: &Connection, batch: &BatchRow) -> Result<(), BackendClientError> {
     conn.execute(
-        "INSERT INTO batches (id, status, provider, provider_account_id, provider_account_name, ydisks_account_id, ydisks_account_name, target_folder_ref, short_link_target_count, total, completed, current_index, queue_position, retrying, waiting_quota, progress, current_step, local_engine, items_json, logs_json, short_link_targets_json, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)
+        "INSERT INTO batches (id, status, provider, provider_account_id, provider_account_name, ydisks_account_id, ydisks_account_name, target_folder_ref, short_link_target_count, total, completed, current_index, queue_position, retrying, waiting_quota, progress, current_step, local_engine, items_json, logs_json, short_link_targets_json, extensions_json, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)
          ON CONFLICT(id) DO UPDATE SET
             status=excluded.status, total=excluded.total, completed=excluded.completed,
             current_index=excluded.current_index, queue_position=excluded.queue_position,
@@ -21,6 +21,7 @@ pub fn save_batch(conn: &Connection, batch: &BatchRow) -> Result<(), BackendClie
             progress=excluded.progress, current_step=excluded.current_step,
             items_json=excluded.items_json, logs_json=excluded.logs_json,
             short_link_targets_json=excluded.short_link_targets_json,
+            extensions_json=excluded.extensions_json,
             updated_at=excluded.updated_at",
         params![
             batch.id,
@@ -44,6 +45,7 @@ pub fn save_batch(conn: &Connection, batch: &BatchRow) -> Result<(), BackendClie
             batch.items_json,
             batch.logs_json,
             batch.short_link_targets_json,
+            batch.extensions_json,
             batch.created_at,
             now_iso(),
         ],
@@ -168,8 +170,9 @@ fn row_to_batch(row: &rusqlite::Row<'_>) -> rusqlite::Result<BatchRow> {
         items_json: row.get(18)?,
         logs_json: row.get(19)?,
         short_link_targets_json: row.get(20)?,
-        created_at: row.get(21)?,
-        updated_at: row.get(22)?,
+        extensions_json: row.get(21)?,
+        created_at: row.get(22)?,
+        updated_at: row.get(23)?,
     })
 }
 
@@ -180,6 +183,7 @@ mod tests {
     fn mem_conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(crate::db::schema::SCHEMA_V1).unwrap();
+        conn.execute_batch(crate::db::schema::SCHEMA_V4).unwrap();
         conn
     }
 
@@ -206,6 +210,7 @@ mod tests {
             items_json: "[]".to_string(),
             logs_json: "[]".to_string(),
             short_link_targets_json: "[]".to_string(),
+            extensions_json: String::new(),
             created_at: now_iso(),
             updated_at: now_iso(),
         }
@@ -226,6 +231,24 @@ mod tests {
 
         delete_batch(&conn, "b1").unwrap();
         assert!(list_batches(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_extensions_json_roundtrips_and_old_rows_read_as_empty() {
+        let conn = mem_conn();
+        let mut b = sample_batch("b1");
+        b.extensions_json = r#"{"adProfile":{"name":"甲"}}"#.to_string();
+        save_batch(&conn, &b).unwrap();
+        // 重复保存（更新分支）也要写入新值。
+        b.extensions_json = r#"{"adProfile":{"name":"乙"}}"#.to_string();
+        save_batch(&conn, &b).unwrap();
+        assert_eq!(r#"{"adProfile":{"name":"乙"}}"#, list_batches(&conn).unwrap()[0].extensions_json);
+
+        // 迁移前的老行：列默认空串，转成批次后没有附加数据。
+        conn.execute("UPDATE batches SET extensions_json = ''", []).unwrap();
+        let row = list_batches(&conn).unwrap().remove(0);
+        assert_eq!("", row.extensions_json);
+        assert_eq!(None, crate::engine::ports::batch_from_row(&row).map(|batch| batch.extensions).unwrap());
     }
 
     #[test]

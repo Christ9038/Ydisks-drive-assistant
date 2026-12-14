@@ -99,6 +99,17 @@ pub fn provider_name(provider: Provider) -> &'static str {
     }
 }
 
+/// 存入完成、建分享之前的回调：收到刚存入的文件 ID，返回最终要分享的文件 ID。
+///
+/// 它运行在转存所在的任务里，因此继承账号出口（`with_network` 作用域）。
+/// 回调出错会让这次转存失败；想要「失败只记警告」的宿主应在回调里自行吞掉错误并原样返回 ID。
+pub type PreShare = dyn Fn(
+        Vec<String>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Vec<String>, BackendClientError>> + Send>,
+    > + Send
+    + Sync;
+
 /// 按平台分发转存分享链接并生成新的「我的网盘」分享链接。
 pub async fn transfer_provider_share(
     provider: Provider,
@@ -107,11 +118,29 @@ pub async fn transfer_provider_share(
     target_folder_ref: &str,
     title: &str,
 ) -> Result<ProviderTransferResult, BackendClientError> {
+    transfer_provider_share_with(provider, credential, source_url, target_folder_ref, title, None)
+        .await
+}
+
+/// 同 [`transfer_provider_share`]，并在「存入」与「建分享」之间调用 `pre_share`。
+pub async fn transfer_provider_share_with(
+    provider: Provider,
+    credential: &str,
+    source_url: &str,
+    target_folder_ref: &str,
+    title: &str,
+    pre_share: Option<&PreShare>,
+) -> Result<ProviderTransferResult, BackendClientError> {
     match provider {
         Provider::Quark => {
-            let result =
-                quark::transfer_quark_share(credential, source_url, target_folder_ref, title)
-                    .await?;
+            let result = quark::transfer_quark_share_with(
+                credential,
+                source_url,
+                target_folder_ref,
+                title,
+                pre_share,
+            )
+            .await?;
             Ok(ProviderTransferResult {
                 share_url: result.share_url,
                 saved_fids: result.saved_fids,
@@ -119,10 +148,24 @@ pub async fn transfer_provider_share(
             })
         }
         Provider::Baidu => {
-            baidu::transfer_baidu_share(credential, source_url, target_folder_ref, title).await
+            baidu::transfer_baidu_share_with(
+                credential,
+                source_url,
+                target_folder_ref,
+                title,
+                pre_share,
+            )
+            .await
         }
         Provider::Xunlei => {
-            xunlei::transfer_xunlei_share(credential, source_url, target_folder_ref, title).await
+            xunlei::transfer_xunlei_share_with(
+                credential,
+                source_url,
+                target_folder_ref,
+                title,
+                pre_share,
+            )
+            .await
         }
         Provider::Unknown => Err(backend_error("provider", -3, "不支持的网盘平台")),
     }

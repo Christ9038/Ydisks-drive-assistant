@@ -61,6 +61,51 @@ pub struct TransferSucceeded {
     pub saved_fids: Vec<String>,
 }
 
+/// 钩子写入警告的共享收集器；引擎在转存结束后把它们写进批次日志。
+pub type WarningSink = Arc<Mutex<Vec<String>>>;
+
+/// 一次转存请求（比 [`EnginePorts::transfer`] 多带了批次上下文）。
+#[derive(Debug, Clone)]
+pub struct TransferRequest {
+    pub account_id: String,
+    pub source_url: String,
+    pub target_folder_ref: String,
+    pub title: String,
+    pub batch_id: String,
+    pub item_id: String,
+    /// 批次上宿主附加的不透明数据。
+    pub extensions: Option<serde_json::Value>,
+    /// 钩子产生的警告写到这里，不影响转存成败。
+    pub warnings: WarningSink,
+}
+
+/// 「存入之后、建分享之前」钩子的上下文。
+#[derive(Debug, Clone)]
+pub struct BeforeShare {
+    pub batch_id: String,
+    pub item_id: String,
+    pub account_id: String,
+    pub provider: crate::types::Provider,
+    pub target_folder_ref: String,
+    pub title: String,
+    /// 刚存入网盘的文件 ID。
+    pub saved_fids: Vec<String>,
+    pub extensions: Option<serde_json::Value>,
+}
+
+/// 钩子的返回：最终要分享的文件 ID（为空时按原 ID 分享）与需要记到批次日志里的警告。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BeforeShareOutcome {
+    pub share_fids: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// 宿主在「存入」和「建分享」之间插入处理的钩子（Lite 不设置，行为不变）。
+/// 它运行在账号出口内；实现应自行吞掉错误并以警告返回，不要让分享因此中断。
+pub trait ShareHook: Send + Sync + 'static {
+    fn before_share(&self, ctx: BeforeShare) -> PortFuture<'_, BeforeShareOutcome>;
+}
+
 /// 宿主对引擎事件的可选观察者（Lite 不设置；下游用它把转存结果写入自己的存储）。
 /// 实现应自行吞掉错误：观察者失败不得影响转存本身。
 pub trait EngineObserver: Send + Sync + 'static {
@@ -78,6 +123,18 @@ pub trait EnginePorts: Send + Sync + 'static {
         target_folder_ref: String,
         title: String,
     ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>>;
+    /// 带批次上下文的转存；默认忽略上下文，直接走 [`EnginePorts::transfer`]。
+    fn transfer_with(
+        &self,
+        request: TransferRequest,
+    ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
+        self.transfer(
+            request.account_id,
+            request.source_url,
+            request.target_folder_ref,
+            request.title,
+        )
+    }
     /// 是否已配置 API Key（决定是否登记后台）。
     fn api_key_configured(&self) -> PortFuture<'_, bool>;
     /// 登记后台原始链接，返回其 ID。
@@ -148,8 +205,26 @@ pub fn build_engine_with_observer<S>(
 where
     S: crate::state::CoreState + Send + Sync + 'static,
 {
+    build_engine_with_hooks(state, limiter, events, observer, None)
+}
+
+/// 同 [`build_engine_with_observer`]，并设置「存入后、建分享前」钩子。
+pub fn build_engine_with_hooks<S>(
+    state: S,
+    limiter: crate::rate_limit::TransferRateLimiter,
+    events: Arc<dyn EventSink>,
+    observer: Option<Arc<dyn EngineObserver>>,
+    share_hook: Option<Arc<dyn ShareHook>>,
+) -> Arc<BatchEngine>
+where
+    S: crate::state::CoreState + Send + Sync + 'static,
+{
+    let mut ports = ports::StatePorts::new(state, limiter);
+    if let Some(hook) = share_hook {
+        ports = ports.with_share_hook(hook);
+    }
     BatchEngine::with_observer(
-        Arc::new(ports::StatePorts::new(state, limiter)),
+        Arc::new(ports),
         events,
         EngineConfig::default(),
         observer,
@@ -620,6 +695,13 @@ impl BatchEngine {
         target_folder_ref: String,
     ) {
         let account_id = item.account_id.clone().unwrap_or_default();
+        let warnings: WarningSink = Arc::new(Mutex::new(Vec::new()));
+        let extensions = self
+            .lock()
+            .batches
+            .iter()
+            .find(|b| b.id == batch_id)
+            .and_then(|b| b.extensions.clone());
         let result = if item.provider == ProviderTag::Unknown {
             Err(crate::error::backend_error(
                 "transfer",
@@ -628,14 +710,26 @@ impl BatchEngine {
             ))
         } else {
             self.ports
-                .transfer(
-                    account_id.clone(),
-                    item.source_url.clone(),
+                .transfer_with(TransferRequest {
+                    account_id: account_id.clone(),
+                    source_url: item.source_url.clone(),
                     target_folder_ref,
-                    item.title.clone(),
-                )
+                    title: item.title.clone(),
+                    batch_id: batch_id.clone(),
+                    item_id: item.id.clone(),
+                    extensions,
+                    warnings: Arc::clone(&warnings),
+                })
                 .await
         };
+        let hook_warnings: Vec<String> =
+            std::mem::take(&mut *warnings.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if !hook_warnings.is_empty() {
+            let mut inner = self.lock();
+            for message in hook_warnings {
+                push_log(&mut inner, &batch_id, Tone::Warning, message, Some(&item.title));
+            }
+        }
         match result {
             Ok(outcome) => {
                 if let Some(observer) = &self.observer {
@@ -1024,9 +1118,29 @@ mod tests {
         original_gate: tokio::sync::Mutex<()>,
         /// 只拦归档的锁。
         archive_gate: tokio::sync::Mutex<()>,
+        /// 带上下文转存时钩子要报的警告。
+        hook_warning: Option<&'static str>,
+        /// 带上下文转存时看到的批次附加数据。
+        seen_extensions: Mutex<Vec<Option<serde_json::Value>>>,
     }
 
     impl EnginePorts for FakePorts {
+        fn transfer_with(
+            &self,
+            request: TransferRequest,
+        ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
+            self.seen_extensions.lock().unwrap().push(request.extensions.clone());
+            if let Some(message) = self.hook_warning {
+                request.warnings.lock().unwrap().push(message.to_string());
+            }
+            self.transfer(
+                request.account_id,
+                request.source_url,
+                request.target_folder_ref,
+                request.title,
+            )
+        }
+
         fn transfer(
             &self,
             _a: String,
@@ -1146,6 +1260,7 @@ mod tests {
             ydisks_account_name: "Y".into(),
             target_folder_ref: "r".into(),
             short_link_targets: targets,
+            extensions: None,
             resources: (0..count)
                 .map(|i| ImportItem {
                     id: format!("I-{i}"),
@@ -1180,6 +1295,32 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(done(&engine.snapshot()), "引擎未在预期时间内到达目标状态：{:?}", engine.snapshot());
+    }
+
+    #[tokio::test]
+    async fn hook_warnings_reach_the_batch_log_and_extensions_reach_the_ports() {
+        let ports = Arc::new(FakePorts { hook_warning: Some("广告处理：删除失败"), ..FakePorts::default() });
+        let (engine, _events) = engine(ports.clone());
+        let extensions = serde_json::json!({ "adProfile": { "name": "方案甲" } });
+        let batch = engine.create_batch(BatchDraft { extensions: Some(extensions.clone()), ..draft("", vec![], 1) });
+        assert_eq!(Some(extensions.clone()), batch.extensions);
+        // 转存发生在这条批次还在队列里的时候：此时日志里应已有警告。
+        until(&engine, |s| s.batches.iter().any(|b| b.logs.iter().any(|l| l.message == "广告处理：删除失败")) || !s.histories.is_empty()).await;
+        assert_eq!(vec![Some(extensions)], *ports.seen_extensions.lock().unwrap());
+        let snap = engine.snapshot();
+        let logs: Vec<&LogEntry> = snap.batches.iter().flat_map(|b| b.logs.iter()).chain(snap.histories.iter().flat_map(|h| h.logs.iter().flatten())).collect();
+        let warning = logs.iter().find(|l| l.message == "广告处理：删除失败").expect("警告应写入日志");
+        assert_eq!((Tone::Warning, Some("t0".to_string())), (warning.tone, warning.item_title.clone()));
+    }
+
+    #[tokio::test]
+    async fn batches_without_extensions_pass_none_and_log_no_warning() {
+        let ports = Arc::new(FakePorts::default());
+        let (engine, _events) = engine(ports.clone());
+        engine.create_batch(draft("", vec![], 1));
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
+        assert_eq!(vec![None], *ports.seen_extensions.lock().unwrap());
+        assert!(engine.snapshot().histories[0].logs.iter().flatten().all(|l| l.tone != Tone::Warning));
     }
 
     #[tokio::test]

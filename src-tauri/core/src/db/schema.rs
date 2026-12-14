@@ -77,5 +77,10 @@ ALTER TABLE provider_accounts ADD COLUMN network_mode TEXT NOT NULL DEFAULT 'dir
 ALTER TABLE provider_accounts ADD COLUMN proxy_id TEXT;
 "#;
 
+/// 批次附加数据迁移（user_version 3 → 4）：宿主放在批次上的不透明 JSON。
+pub const SCHEMA_V4: &str = r#"
+ALTER TABLE batches ADD COLUMN extensions_json TEXT NOT NULL DEFAULT '';
+"#;
+
 /// 当前目标 schema 版本。
-pub const CURRENT_VERSION: u32 = 3;
+pub const CURRENT_VERSION: u32 = 4;

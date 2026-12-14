@@ -645,12 +645,27 @@ pub async fn transfer_quark_share(
     target_folder_ref: &str,
     title: &str,
 ) -> Result<QuarkTransferResult, BackendClientError> {
+    transfer_quark_share_with(cookie, source_url, target_folder_ref, title, None).await
+}
+
+/// 同 [`transfer_quark_share`]，存入后、建分享前调用 `pre_share`，用它返回的 ID 建分享。
+pub async fn transfer_quark_share_with(
+    cookie: &str,
+    source_url: &str,
+    target_folder_ref: &str,
+    title: &str,
+    pre_share: Option<&super::PreShare>,
+) -> Result<QuarkTransferResult, BackendClientError> {
     let pwd_id = extract_quark_pwd_id(source_url)
         .ok_or_else(|| backend_error("quark_parse", -3, "无法识别夸克分享链接"))?;
     let passcode = extract_query_param(source_url, "pwd").unwrap_or_default();
     let stoken = quark_get_stoken(cookie, &pwd_id, &passcode).await?;
     let items = quark_share_items(cookie, &pwd_id, &stoken).await?;
-    let saved_fids = quark_save_share(cookie, &pwd_id, &stoken, &items, target_folder_ref).await?;
+    let mut saved_fids =
+        quark_save_share(cookie, &pwd_id, &stoken, &items, target_folder_ref).await?;
+    if let Some(pre_share) = pre_share {
+        saved_fids = pre_share(saved_fids).await?;
+    }
     let share_url = quark_create_share(cookie, &saved_fids, title).await?;
 
     Ok(QuarkTransferResult {

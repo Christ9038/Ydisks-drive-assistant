@@ -6,7 +6,8 @@ use serde_json::json;
 
 use super::model::*;
 use super::ports::*;
-use super::{EnginePorts, reducer};
+use super::{BeforeShare, BeforeShareOutcome, EnginePorts, PortFuture, ShareHook, TransferRequest, reducer};
+use std::sync::{Arc, Mutex};
 use crate::db::models::AccountRow;
 use crate::db::{account_repo, settings_repo, with_connection};
 use crate::http::mock::MockServer;
@@ -153,4 +154,100 @@ async fn batches_and_history_round_trip_through_sqlite() {
     assert_eq!(Some("Cookie 已失效".to_string()), account.pending_reason);
     // 账号不存在时只记日志，不报错。
     ports.mark_account_attention("nope".into(), "x".into()).await;
+}
+
+/// 记录上下文、并把广告文件 ID 加进分享的钩子。
+struct RecordingHook {
+    seen: Mutex<Vec<BeforeShare>>,
+}
+
+impl ShareHook for RecordingHook {
+    fn before_share(&self, ctx: BeforeShare) -> PortFuture<'_, BeforeShareOutcome> {
+        Box::pin(async move {
+            let mut fids = ctx.saved_fids.clone();
+            fids.push("ad-1".to_string());
+            self.seen.lock().unwrap().push(ctx);
+            BeforeShareOutcome { share_fids: fids, warnings: vec!["图片上传失败".to_string()] }
+        })
+    }
+}
+
+fn quark_transfer_mocks(server: &MockServer) {
+    server
+        .on("POST", QUARK_TOKEN, quark_ok(json!({ "stoken": "st" })))
+        .on("GET", "https://drive-h.quark.cn/1/clouddrive/share/sharepage/detail", json!({ "status": 200, "data": { "list": [{ "fid": "f", "share_fid_token": "t" }] }, "metadata": { "_total": 1 } }))
+        .on("POST", "https://drive.quark.cn/1/clouddrive/share/sharepage/save", quark_ok(json!({ "task_id": "s" })))
+        .on_seq("GET", "https://drive-pc.quark.cn/1/clouddrive/task", vec![quark_ok(json!({ "status": 2, "save_as": { "save_as_top_fids": ["n"] } })), quark_ok(json!({ "status": 2, "share_id": "sh" }))])
+        .on("POST", "https://drive-pc.quark.cn/1/clouddrive/share", quark_ok(json!({ "task_id": "t2" })))
+        .on("POST", "https://drive-pc.quark.cn/1/clouddrive/share/password", quark_ok(json!({ "share_url": "https://pan.quark.cn/s/new" })));
+}
+
+#[tokio::test]
+async fn share_hook_runs_between_save_and_share_and_its_fids_are_shared() {
+    let core = core_with_account().await;
+    let hook = Arc::new(RecordingHook { seen: Mutex::new(vec![]) });
+    let ports = StatePorts::new(core.clone(), TransferRateLimiter::default()).with_share_hook(hook.clone());
+    let server = MockServer::start().await;
+    quark_transfer_mocks(&server);
+    let warnings: super::WarningSink = Arc::new(Mutex::new(vec![]));
+    let outcome = server
+        .run(ports.transfer_with(TransferRequest {
+            account_id: "q1".into(),
+            source_url: "https://pan.quark.cn/s/abc".into(),
+            target_folder_ref: "0".into(),
+            title: "剧集".into(),
+            batch_id: "b1".into(),
+            item_id: "i1".into(),
+            extensions: Some(json!({ "k": 1 })),
+            warnings: warnings.clone(),
+        }))
+        .await
+        .unwrap();
+    // 钩子看到刚存入的文件和批次上下文。
+    let seen = hook.seen.lock().unwrap();
+    assert_eq!(1, seen.len());
+    assert_eq!(
+        (vec!["n".to_string()], "b1", "i1", "q1", "0", Some(json!({ "k": 1 }))),
+        (seen[0].saved_fids.clone(), seen[0].batch_id.as_str(), seen[0].item_id.as_str(), seen[0].account_id.as_str(), seen[0].target_folder_ref.as_str(), seen[0].extensions.clone())
+    );
+    // 建分享用的是钩子返回的文件，结果里的分享文件也是它们。
+    assert_eq!(vec!["n".to_string(), "ad-1".to_string()], outcome.saved_fids);
+    let share_body = server.only("https://drive-pc.quark.cn/1/clouddrive/share").json();
+    assert_eq!(json!(["n", "ad-1"]), share_body["fid_list"]);
+    assert_eq!(vec!["图片上传失败".to_string()], *warnings.lock().unwrap());
+}
+
+/// 钩子没有给出文件 ID 时按存入的文件分享，不会建出空分享。
+struct EmptyHook;
+
+impl ShareHook for EmptyHook {
+    fn before_share(&self, _ctx: BeforeShare) -> PortFuture<'_, BeforeShareOutcome> {
+        Box::pin(async { BeforeShareOutcome::default() })
+    }
+}
+
+#[tokio::test]
+async fn empty_hook_result_falls_back_to_saved_files_and_no_hook_keeps_default_flow() {
+    let core = core_with_account().await;
+    let ports = StatePorts::new(core.clone(), TransferRateLimiter::default()).with_share_hook(Arc::new(EmptyHook));
+    let server = MockServer::start().await;
+    quark_transfer_mocks(&server);
+    let request = || TransferRequest {
+        account_id: "q1".into(),
+        source_url: "https://pan.quark.cn/s/abc".into(),
+        target_folder_ref: "0".into(),
+        title: "剧集".into(),
+        batch_id: "b".into(),
+        item_id: "i".into(),
+        extensions: None,
+        warnings: Arc::new(Mutex::new(vec![])),
+    };
+    let outcome = server.run(ports.transfer_with(request())).await.unwrap();
+    assert_eq!(vec!["n".to_string()], outcome.saved_fids);
+
+    // 没挂钩子的端口：transfer_with 与 transfer 结果一致。
+    let plain = StatePorts::new(core, TransferRateLimiter::default());
+    quark_transfer_mocks(&server);
+    let outcome = server.run(plain.transfer_with(request())).await.unwrap();
+    assert_eq!(("https://pan.quark.cn/s/new", vec!["n".to_string()]), (outcome.share_url.as_str(), outcome.saved_fids));
 }

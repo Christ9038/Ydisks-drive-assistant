@@ -9,13 +9,17 @@ use crate::db::{
 };
 use crate::error::{backend_error, BackendClientError};
 use crate::http::network::with_network;
-use crate::providers::transfer_provider_share;
+use crate::providers::{transfer_provider_share_with, PreShare};
 use crate::rate_limit::TransferRateLimiter;
 use crate::state::CoreState;
 use crate::types::{BackendShortLinkTarget, ProviderTransferResult};
 
 use super::model::*;
-use super::{EnginePorts, PortFuture, TransferOutcome};
+use super::{
+    BeforeShare, EnginePorts, PortFuture, ShareHook, TransferOutcome, TransferRequest,
+    WarningSink,
+};
+use std::sync::Arc;
 
 /// 按账号转存一条分享：读取凭证与网络方式、按平台间隔限速、在账号出口下执行并记录耗时。
 /// 桌面端的 `transfer_share_command` 与引擎共用这一条路径，保证节奏与出口一致。
@@ -27,8 +31,32 @@ pub async fn transfer_account_share(
     target_folder_ref: &str,
     title: &str,
 ) -> Result<ProviderTransferResult, BackendClientError> {
+    transfer_account_share_with(state, limiter, account_id, source_url, target_folder_ref, title, None)
+        .await
+}
+
+/// 钩子连同它所属批次条目的上下文。
+#[derive(Clone)]
+pub struct ShareHookCall {
+    pub hook: Arc<dyn ShareHook>,
+    pub batch_id: String,
+    pub item_id: String,
+    pub extensions: Option<serde_json::Value>,
+    pub warnings: WarningSink,
+}
+
+/// 同 [`transfer_account_share`]，存入后、建分享前执行 `hook`。
+pub async fn transfer_account_share_with(
+    state: &impl CoreState,
+    limiter: &TransferRateLimiter,
+    account_id: String,
+    source_url: &str,
+    target_folder_ref: &str,
+    title: &str,
+    hook: Option<ShareHookCall>,
+) -> Result<ProviderTransferResult, BackendClientError> {
     let (provider, credential) = load_account_credential(state, account_id.clone()).await?;
-    let network = load_account_network(state, account_id).await?;
+    let network = load_account_network(state, account_id.clone()).await?;
     let provider_key = crate::providers::provider_key(provider);
     let interval = crate::runtime_config::state(state)?
         .current()
@@ -39,9 +67,57 @@ pub async fn transfer_account_share(
         .await;
     let started = std::time::Instant::now();
     let provider_name = format!("{provider:?}");
+    let pre_share = hook.clone().map(|call| {
+        let account_id = account_id.clone();
+        let target_folder_ref = target_folder_ref.to_string();
+        let title = title.to_string();
+        move |saved_fids: Vec<String>| -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Vec<String>, BackendClientError>> + Send>,
+        > {
+            let call = call.clone();
+            let account_id = account_id.clone();
+            let target_folder_ref = target_folder_ref.clone();
+            let title = title.clone();
+            Box::pin(async move {
+                let outcome = call
+                    .hook
+                    .before_share(BeforeShare {
+                        batch_id: call.batch_id.clone(),
+                        item_id: call.item_id.clone(),
+                        account_id,
+                        provider,
+                        target_folder_ref,
+                        title,
+                        saved_fids: saved_fids.clone(),
+                        extensions: call.extensions.clone(),
+                    })
+                    .await;
+                if !outcome.warnings.is_empty() {
+                    call.warnings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(outcome.warnings);
+                }
+                // 钩子没给出可分享的 ID 时按原样分享，避免建出空分享。
+                Ok(if outcome.share_fids.is_empty() {
+                    saved_fids
+                } else {
+                    outcome.share_fids
+                })
+            })
+        }
+    });
+    let pre_share_ref: Option<&PreShare> = pre_share.as_ref().map(|f| f as &PreShare);
     let result = with_network(
         network,
-        transfer_provider_share(provider, &credential, source_url, target_folder_ref, title),
+        transfer_provider_share_with(
+            provider,
+            &credential,
+            source_url,
+            target_folder_ref,
+            title,
+            pre_share_ref,
+        ),
     )
     .await;
     match &result {
@@ -73,12 +149,23 @@ pub async fn backend_auth(state: &impl CoreState) -> Result<OwnedAuth, BackendCl
 pub struct StatePorts<S: CoreState + Send + Sync + 'static> {
     state: S,
     limiter: TransferRateLimiter,
+    share_hook: Option<Arc<dyn ShareHook>>,
 }
 
 impl<S: CoreState + Send + Sync + 'static> StatePorts<S> {
     /// 创建端口；`limiter` 应与其他转存入口共享同一个实例。
     pub fn new(state: S, limiter: TransferRateLimiter) -> Self {
-        Self { state, limiter }
+        Self {
+            state,
+            limiter,
+            share_hook: None,
+        }
+    }
+
+    /// 设置「存入后、建分享前」钩子。
+    pub fn with_share_hook(mut self, hook: Arc<dyn ShareHook>) -> Self {
+        self.share_hook = Some(hook);
+        self
     }
 }
 
@@ -106,6 +193,11 @@ pub fn batch_to_row(batch: &Batch) -> BatchRow {
         items_json: serde_json::to_string(&batch.items).unwrap_or_default(),
         logs_json: serde_json::to_string(&batch.logs).unwrap_or_default(),
         short_link_targets_json: serde_json::to_string(&batch.short_link_targets)
+            .unwrap_or_default(),
+        extensions_json: batch
+            .extensions
+            .as_ref()
+            .map(|value| value.to_string())
             .unwrap_or_default(),
         created_at: batch.created_at.clone(),
         updated_at: batch.updated_at.clone(),
@@ -139,6 +231,7 @@ pub fn batch_from_row(row: &BatchRow) -> Option<Batch> {
         items: serde_json::from_str(&row.items_json).unwrap_or_default(),
         logs: serde_json::from_str(&row.logs_json).unwrap_or_default(),
         short_link_targets: serde_json::from_str(&row.short_link_targets_json).unwrap_or_default(),
+        extensions: serde_json::from_str(&row.extensions_json).ok(),
     })
 }
 
@@ -199,6 +292,35 @@ impl<S: CoreState + Send + Sync + 'static> EnginePorts for StatePorts<S> {
                 &source_url,
                 &target_folder_ref,
                 &title,
+            )
+            .await
+            .map(|result| TransferOutcome {
+                share_url: result.share_url,
+                saved_fids: result.saved_fids,
+            })
+        })
+    }
+
+    fn transfer_with(
+        &self,
+        request: TransferRequest,
+    ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
+        Box::pin(async move {
+            let hook = self.share_hook.as_ref().map(|hook| ShareHookCall {
+                hook: Arc::clone(hook),
+                batch_id: request.batch_id.clone(),
+                item_id: request.item_id.clone(),
+                extensions: request.extensions.clone(),
+                warnings: Arc::clone(&request.warnings),
+            });
+            transfer_account_share_with(
+                &self.state,
+                &self.limiter,
+                request.account_id,
+                &request.source_url,
+                &request.target_folder_ref,
+                &request.title,
+                hook,
             )
             .await
             .map(|result| TransferOutcome {

@@ -1100,6 +1100,17 @@ pub(crate) async fn transfer_xunlei_share(
     target_folder_ref: &str,
     title: &str,
 ) -> Result<ProviderTransferResult, BackendClientError> {
+    transfer_xunlei_share_with(credential, source_url, target_folder_ref, title, None).await
+}
+
+/// 同 [`transfer_xunlei_share`]，存入后、建分享前调用 `pre_share`，用它返回的 ID 建分享。
+pub(crate) async fn transfer_xunlei_share_with(
+    credential: &str,
+    source_url: &str,
+    target_folder_ref: &str,
+    title: &str,
+    pre_share: Option<&super::PreShare>,
+) -> Result<ProviderTransferResult, BackendClientError> {
     let mut credential = normalize_xunlei_credential(credential)?;
     let share_id = extract_xunlei_share_id(source_url)
         .ok_or_else(|| backend_error("xunlei_parse", -3, "无法识别迅雷分享链接"))?;
@@ -1215,6 +1226,9 @@ pub(crate) async fn transfer_xunlei_share(
         ));
     }
 
+    if let Some(pre_share) = pre_share {
+        saved_ids = pre_share(saved_ids).await?;
+    }
     let share_url = xunlei_create_share(&mut credential, &saved_ids).await?;
 
     Ok(ProviderTransferResult {

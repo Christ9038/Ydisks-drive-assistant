@@ -94,6 +94,9 @@ pub struct BatchRow {
     pub items_json: String,
     pub logs_json: String,
     pub short_link_targets_json: String,
+    /// 宿主附加数据的 JSON 文本，空串表示没有。
+    #[serde(default)]
+    pub extensions_json: String,
     pub created_at: String,
     pub updated_at: String,
 }
