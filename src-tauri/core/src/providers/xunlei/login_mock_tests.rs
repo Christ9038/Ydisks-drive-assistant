@@ -45,7 +45,7 @@ async fn qr_login_waits_for_the_scan_then_connects() {
     let pending = server.run(check_xunlei_login_status("qr-acc-1")).await.unwrap();
     assert_eq!(("pending", true), (pending.status.as_str(), pending.result.is_none()));
     // 迅雷限流（429，空正文）也按 pending 处理，继续轮询。
-    server.on_responses("POST", TOKEN, vec![MockResponse { status: 429, body: String::new() }]);
+    server.on_responses("POST", TOKEN, vec![MockResponse::text(429, "")]);
     assert_eq!("pending", server.run(check_xunlei_login_status("qr-acc-1")).await.unwrap().status);
 
     // 扫码完成：换到令牌，取账号信息，会话清掉。
@@ -82,7 +82,7 @@ async fn qr_login_reports_expired_invalid_and_other_errors() {
         assert_eq!((code, text), (error.code, error.message.as_str()));
     }
     // 接口本身出错（空正文 500）原样返回。
-    server.on_responses("POST", TOKEN, vec![MockResponse { status: 500, body: String::new() }]);
+    server.on_responses("POST", TOKEN, vec![MockResponse::text(500, "")]);
     assert_eq!(500, server.run(check_xunlei_login_status("qr-acc-2")).await.unwrap_err().code);
     // 轮询接口：还没扫码时报“请扫码”。
     server.on("POST", TOKEN, json!({ "error": "authorization_pending" }));

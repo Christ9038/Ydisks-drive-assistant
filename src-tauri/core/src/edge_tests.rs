@@ -66,17 +66,17 @@ async fn malformed_headers_and_responses_are_reported() {
     assert!(error.message.contains("HTTP 方法无效"));
 
     // 不是 JSON：空正文与有内容的提示不同（有内容时带上原文，便于排查）。
-    server.on_responses("GET", "https://x.test/html", vec![MockResponse { status: 200, body: "<html>维护中</html>".into() }]);
+    server.on_responses("GET", "https://x.test/html", vec![MockResponse::text(200, "<html>维护中</html>")]);
     let error = server.run(run_http_request("GET", "https://x.test/html", &[], None, "t", 5, "夸克")).await.unwrap_err();
     assert!(error.message.starts_with("解析夸克响应失败：") && error.message.contains("<html>维护中</html>"), "{}", error.message);
-    server.on_responses("GET", "https://x.test/empty", vec![MockResponse { status: 200, body: "  ".into() }]);
+    server.on_responses("GET", "https://x.test/empty", vec![MockResponse::text(200, "  ")]);
     let error = server.run(run_http_request("GET", "https://x.test/empty", &[], None, "t", 5, "")).await.unwrap_err();
     assert!(!error.message.contains("响应内容"), "{}", error.message);
 
     // 严格接口：成功的空正文按 null；失败的空正文报状态码。
-    server.on_responses("POST", "https://x.test/strict", vec![MockResponse { status: 204, body: String::new() }]);
+    server.on_responses("POST", "https://x.test/strict", vec![MockResponse::text(204, "")]);
     assert_eq!(json!(null), server.run(run_http_json_request_strict::<serde_json::Value>("POST", "https://x.test/strict", &[], None, "t", 5)).await.unwrap());
-    server.on_responses("POST", "https://x.test/strict", vec![MockResponse { status: 503, body: String::new() }]);
+    server.on_responses("POST", "https://x.test/strict", vec![MockResponse::text(503, "")]);
     assert_eq!(503, server.run(run_http_json_request_strict::<serde_json::Value>("POST", "https://x.test/strict", &[], None, "t", 5)).await.unwrap_err().code);
 }
 

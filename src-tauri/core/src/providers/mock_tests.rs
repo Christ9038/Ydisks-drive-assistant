@@ -155,7 +155,7 @@ async fn quark_share_ban_reports_the_recovery_time() {
 #[tokio::test]
 async fn quark_http_failures_surface_as_errors() {
     let server = MockServer::start().await;
-    server.on_responses("POST", QUARK_TOKEN, vec![MockResponse { status: 502, body: String::new() }]);
+    server.on_responses("POST", QUARK_TOKEN, vec![MockResponse::text(502, "")]);
     let error = server.run(transfer_quark_share("c=1", "https://pan.quark.cn/s/abc", "0", "t")).await.unwrap_err();
     assert_eq!(502, error.code);
 }
@@ -535,7 +535,7 @@ async fn quark_account_info_probes_the_drive_and_picks_a_display_name() {
     let server = MockServer::start().await;
     server.on("GET", QUARK_FILES, quark_ok(json!({ "list": [] })));
     // 会员接口失败时退回账号接口的昵称。
-    server.on_responses("GET", "https://drive-pc.quark.cn/1/clouddrive/member", vec![MockResponse { status: 500, body: String::new() }]);
+    server.on_responses("GET", "https://drive-pc.quark.cn/1/clouddrive/member", vec![MockResponse::text(500, "")]);
     server.on("GET", "https://pan.quark.cn/account/info", json!({ "data": { "nickname": "小明" } }));
     let result = server.run(provider_account_info(Provider::Quark, "a=1; b=2")).await.unwrap();
     assert_eq!(("小明", 2), (result.login_name.as_str(), result.cookie_count));
@@ -705,7 +705,7 @@ async fn baidu_reports_each_missing_piece_of_the_flow() {
     assert_eq!("百度未返回新分享链接", server.run(transfer_baidu_share("BDUSS=u1", "https://pan.baidu.com/s/1abc", "/", "t")).await.unwrap_err().message);
     // 账号信息：用户信息接口连不上时仍用容量接口确认登录态。
     let server = MockServer::start().await;
-    server.on_responses("GET", "https://pan.baidu.com/rest/2.0/xpan/nas", vec![MockResponse { status: 500, body: String::new() }]);
+    server.on_responses("GET", "https://pan.baidu.com/rest/2.0/xpan/nas", vec![MockResponse::text(500, "")]);
     server.on("GET", "https://pan.baidu.com/api/quota", json!({ "errno": 0 }));
     assert_eq!("百度用户", server.run(provider_account_info(Provider::Baidu, "BDUSS=b")).await.unwrap().login_name);
 }

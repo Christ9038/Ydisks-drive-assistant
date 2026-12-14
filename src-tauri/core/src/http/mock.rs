@@ -101,17 +101,30 @@ pub struct MockResponse {
     pub status: u16,
     /// 响应正文。
     pub body: String,
+    /// 额外的响应头（如对象存储的 `ETag`）。
+    pub headers: Vec<(String, String)>,
 }
 
 impl MockResponse {
     /// 200 + JSON 正文。
     pub fn json(body: Value) -> Self {
-        Self { status: 200, body: body.to_string() }
+        Self { status: 200, body: body.to_string(), headers: Vec::new() }
     }
 
     /// 指定状态码 + JSON 正文。
     pub fn status(status: u16, body: Value) -> Self {
-        Self { status, body: body.to_string() }
+        Self { status, body: body.to_string(), headers: Vec::new() }
+    }
+
+    /// 指定状态码 + 原样文本正文（XML、空正文等非 JSON 响应）。
+    pub fn text(status: u16, body: &str) -> Self {
+        Self { status, body: body.to_string(), headers: Vec::new() }
+    }
+
+    /// 追加一个响应头。
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
     }
 }
 
@@ -255,8 +268,9 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
             .map(|r| if r.responses.len() > 1 { r.responses.pop_front().unwrap() } else { r.responses[0].clone() })
             .unwrap_or_else(|| MockResponse::status(404, serde_json::json!({ "mock": "未登记的接口", "path": path })))
     };
+    let extra: String = response.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
     let reply = format!(
-        "HTTP/1.1 {} MOCK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} MOCK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{extra}connection: close\r\n\r\n{}",
         response.status,
         response.body.len(),
         response.body

@@ -16,8 +16,7 @@ use crate::types::{BackendShortLinkTarget, ProviderTransferResult};
 
 use super::model::*;
 use super::{
-    BeforeShare, EnginePorts, PortFuture, ShareHook, TransferOutcome, TransferRequest,
-    WarningSink,
+    BeforeShare, EnginePorts, NoticeSink, PortFuture, ShareHook, TransferOutcome, TransferRequest,
 };
 use std::sync::Arc;
 
@@ -42,7 +41,7 @@ pub struct ShareHookCall {
     pub batch_id: String,
     pub item_id: String,
     pub extensions: Option<serde_json::Value>,
-    pub warnings: WarningSink,
+    pub notices: NoticeSink,
 }
 
 /// 同 [`transfer_account_share`]，存入后、建分享前执行 `hook`。
@@ -92,11 +91,13 @@ pub async fn transfer_account_share_with(
                         extensions: call.extensions.clone(),
                     })
                     .await;
-                if !outcome.warnings.is_empty() {
-                    call.warnings
+                if !outcome.warnings.is_empty() || !outcome.notes.is_empty() {
+                    let mut notices = call
+                        .notices
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .extend(outcome.warnings);
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    notices.extend(outcome.notes.into_iter().map(|note| (Tone::Info, note)));
+                    notices.extend(outcome.warnings.into_iter().map(|warning| (Tone::Warning, warning)));
                 }
                 // 钩子没给出可分享的 ID 时按原样分享，避免建出空分享。
                 Ok(if outcome.share_fids.is_empty() {
@@ -311,7 +312,7 @@ impl<S: CoreState + Send + Sync + 'static> EnginePorts for StatePorts<S> {
                 batch_id: request.batch_id.clone(),
                 item_id: request.item_id.clone(),
                 extensions: request.extensions.clone(),
-                warnings: Arc::clone(&request.warnings),
+                notices: Arc::clone(&request.notices),
             });
             transfer_account_share_with(
                 &self.state,

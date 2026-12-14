@@ -61,8 +61,8 @@ pub struct TransferSucceeded {
     pub saved_fids: Vec<String>,
 }
 
-/// 钩子写入警告的共享收集器；引擎在转存结束后把它们写进批次日志。
-pub type WarningSink = Arc<Mutex<Vec<String>>>;
+/// 钩子写入通知（语气, 内容）的共享收集器；引擎在转存结束后把它们写进批次日志。
+pub type NoticeSink = Arc<Mutex<Vec<(Tone, String)>>>;
 
 /// 一次转存请求（比 [`EnginePorts::transfer`] 多带了批次上下文）。
 #[derive(Debug, Clone)]
@@ -75,8 +75,8 @@ pub struct TransferRequest {
     pub item_id: String,
     /// 批次上宿主附加的不透明数据。
     pub extensions: Option<serde_json::Value>,
-    /// 钩子产生的警告写到这里，不影响转存成败。
-    pub warnings: WarningSink,
+    /// 钩子产生的提示与警告写到这里，不影响转存成败。
+    pub notices: NoticeSink,
 }
 
 /// 「存入之后、建分享之前」钩子的上下文。
@@ -93,11 +93,12 @@ pub struct BeforeShare {
     pub extensions: Option<serde_json::Value>,
 }
 
-/// 钩子的返回：最终要分享的文件 ID（为空时按原 ID 分享）与需要记到批次日志里的警告。
+/// 钩子的返回：最终要分享的文件 ID（为空时按原 ID 分享），以及要记到批次日志里的提示（信息）与警告。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BeforeShareOutcome {
     pub share_fids: Vec<String>,
     pub warnings: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 /// 宿主在「存入」和「建分享」之间插入处理的钩子（Lite 不设置，行为不变）。
@@ -695,7 +696,7 @@ impl BatchEngine {
         target_folder_ref: String,
     ) {
         let account_id = item.account_id.clone().unwrap_or_default();
-        let warnings: WarningSink = Arc::new(Mutex::new(Vec::new()));
+        let notices: NoticeSink = Arc::new(Mutex::new(Vec::new()));
         let extensions = self
             .lock()
             .batches
@@ -718,16 +719,16 @@ impl BatchEngine {
                     batch_id: batch_id.clone(),
                     item_id: item.id.clone(),
                     extensions,
-                    warnings: Arc::clone(&warnings),
+                    notices: Arc::clone(&notices),
                 })
                 .await
         };
-        let hook_warnings: Vec<String> =
-            std::mem::take(&mut *warnings.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        if !hook_warnings.is_empty() {
+        let hook_notices: Vec<(Tone, String)> =
+            std::mem::take(&mut *notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if !hook_notices.is_empty() {
             let mut inner = self.lock();
-            for message in hook_warnings {
-                push_log(&mut inner, &batch_id, Tone::Warning, message, Some(&item.title));
+            for (tone, message) in hook_notices {
+                push_log(&mut inner, &batch_id, tone, message, Some(&item.title));
             }
         }
         match result {
@@ -1131,7 +1132,8 @@ mod tests {
         ) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
             self.seen_extensions.lock().unwrap().push(request.extensions.clone());
             if let Some(message) = self.hook_warning {
-                request.warnings.lock().unwrap().push(message.to_string());
+                request.notices.lock().unwrap().push((Tone::Warning, message.to_string()));
+                request.notices.lock().unwrap().push((Tone::Info, "广告处理：已完成".to_string()));
             }
             self.transfer(
                 request.account_id,
@@ -1311,6 +1313,8 @@ mod tests {
         let logs: Vec<&LogEntry> = snap.batches.iter().flat_map(|b| b.logs.iter()).chain(snap.histories.iter().flat_map(|h| h.logs.iter().flatten())).collect();
         let warning = logs.iter().find(|l| l.message == "广告处理：删除失败").expect("警告应写入日志");
         assert_eq!((Tone::Warning, Some("t0".to_string())), (warning.tone, warning.item_title.clone()));
+        let note = logs.iter().find(|l| l.message == "广告处理：已完成").expect("提示应写入日志");
+        assert_eq!(Tone::Info, note.tone);
     }
 
     #[tokio::test]

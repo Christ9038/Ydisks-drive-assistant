@@ -356,6 +356,69 @@ pub async fn run_http_request(
     parse_json_response_text(&text, stage, response_label)
 }
 
+/// 原始 HTTP 响应：不按 JSON 解析，也不因状态码失败，由调用方自己判断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawHttpResponse {
+    /// 状态码。
+    pub status: u16,
+    /// 响应头（名称小写）。
+    pub headers: Vec<(String, String)>,
+    /// 响应正文（按文本读取）。
+    pub text: String,
+}
+
+impl RawHttpResponse {
+    /// 按名称（不区分大小写）取响应头。
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// 发送 HTTP 请求并返回原始响应（状态码、响应头、正文）。
+///
+/// 对象存储（OSS）这类接口返回空正文或 XML、关键信息在响应头里（如 `ETag`），
+/// 不适合 [`run_http_request`] 的 JSON 解析；非 2xx 也照常返回，由调用方判断。
+pub async fn run_http_raw(
+    method: &str,
+    url: &str,
+    headers: &[String],
+    body: Option<Vec<u8>>,
+    stage: &str,
+    max_time: u32,
+) -> Result<RawHttpResponse, BackendClientError> {
+    let mut request = active_client()?
+        .request(parse_http_method(method, stage)?, outgoing_url(url).as_ref())
+        .headers(parse_http_headers(headers, stage)?)
+        .timeout(Duration::from_secs(max_time as u64));
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(crate::error::fail_with(stage, -7, "HTTP 请求失败："))?;
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_ascii_lowercase(), value.to_string()))
+        })
+        .collect();
+    let text = response
+        .text()
+        .await
+        .map_err(crate::error::fail_with(stage, -7, "读取 HTTP 响应失败："))?;
+    Ok(RawHttpResponse { status, headers, text })
+}
+
 /// 序列化 `body` 为 JSON 后委托 [`run_http_request`] 发送并返回 JSON 响应。
 pub async fn run_http_json_request<T: Serialize>(
     method: &str,
@@ -477,6 +540,34 @@ pub async fn run_http_form_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn run_http_raw_returns_status_headers_and_text_without_json_parsing() {
+        use crate::http::mock::{MockResponse, MockServer};
+        let server = MockServer::start().await;
+        server.on_responses(
+            "PUT",
+            "https://oss.example/bucket/key",
+            vec![MockResponse::text(200, "").with_header("ETag", "\"abc\"")],
+        );
+        server.on_responses(
+            "POST",
+            "https://oss.example/bucket/key",
+            vec![MockResponse::text(403, "<Error><Code>AccessDenied</Code></Error>")],
+        );
+        let put = server
+            .run(run_http_raw("PUT", "https://oss.example/bucket/key", &["x-test: 1".to_string()], Some(b"data".to_vec()), "t", 5))
+            .await
+            .unwrap();
+        assert_eq!((200, Some("\"abc\""), ""), (put.status, put.header("ETAG"), put.text.as_str()));
+        assert_eq!(Some("1"), server.only("https://oss.example/bucket/key").header("x-test"));
+        // 失败状态码也原样返回，不当成错误。
+        let failed = server.run(run_http_raw("POST", "https://oss.example/bucket/key", &[], None, "t", 5)).await.unwrap();
+        assert_eq!((403, None, true), (failed.status, failed.header("etag"), failed.text.contains("AccessDenied")));
+        // 方法 / 头非法：按阶段报错，不发请求。
+        assert!(server.run(run_http_raw("PU T", "https://oss.example/x", &[], None, "t", 5)).await.is_err());
+        assert!(server.run(run_http_raw("GET", "https://oss.example/x", &["no-colon".to_string()], None, "t", 5)).await.is_err());
+    }
 
     #[test]
     fn url_with_params_should_encode_special_characters() {

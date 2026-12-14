@@ -167,7 +167,7 @@ impl ShareHook for RecordingHook {
             let mut fids = ctx.saved_fids.clone();
             fids.push("ad-1".to_string());
             self.seen.lock().unwrap().push(ctx);
-            BeforeShareOutcome { share_fids: fids, warnings: vec!["图片上传失败".to_string()] }
+            BeforeShareOutcome { share_fids: fids, warnings: vec!["图片上传失败".to_string()], notes: vec!["新建了广告文件夹".to_string()] }
         })
     }
 }
@@ -189,7 +189,7 @@ async fn share_hook_runs_between_save_and_share_and_its_fids_are_shared() {
     let ports = StatePorts::new(core.clone(), TransferRateLimiter::default()).with_share_hook(hook.clone());
     let server = MockServer::start().await;
     quark_transfer_mocks(&server);
-    let warnings: super::WarningSink = Arc::new(Mutex::new(vec![]));
+    let notices: super::NoticeSink = Arc::new(Mutex::new(vec![]));
     let outcome = server
         .run(ports.transfer_with(TransferRequest {
             account_id: "q1".into(),
@@ -199,7 +199,7 @@ async fn share_hook_runs_between_save_and_share_and_its_fids_are_shared() {
             batch_id: "b1".into(),
             item_id: "i1".into(),
             extensions: Some(json!({ "k": 1 })),
-            warnings: warnings.clone(),
+            notices: notices.clone(),
         }))
         .await
         .unwrap();
@@ -214,7 +214,10 @@ async fn share_hook_runs_between_save_and_share_and_its_fids_are_shared() {
     assert_eq!(vec!["n".to_string(), "ad-1".to_string()], outcome.saved_fids);
     let share_body = server.only("https://drive-pc.quark.cn/1/clouddrive/share").json();
     assert_eq!(json!(["n", "ad-1"]), share_body["fid_list"]);
-    assert_eq!(vec!["图片上传失败".to_string()], *warnings.lock().unwrap());
+    assert_eq!(
+        vec![(Tone::Info, "新建了广告文件夹".to_string()), (Tone::Warning, "图片上传失败".to_string())],
+        *notices.lock().unwrap()
+    );
 }
 
 /// 钩子没有给出文件 ID 时按存入的文件分享，不会建出空分享。
@@ -240,7 +243,7 @@ async fn empty_hook_result_falls_back_to_saved_files_and_no_hook_keeps_default_f
         batch_id: "b".into(),
         item_id: "i".into(),
         extensions: None,
-        warnings: Arc::new(Mutex::new(vec![])),
+        notices: Arc::new(Mutex::new(vec![])),
     };
     let outcome = server.run(ports.transfer_with(request())).await.unwrap();
     assert_eq!(vec!["n".to_string()], outcome.saved_fids);
