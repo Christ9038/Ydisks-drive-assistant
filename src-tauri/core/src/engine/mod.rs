@@ -1279,7 +1279,7 @@ mod tests {
         }
     }
 
-    fn engine(ports: Arc<FakePorts>) -> (Arc<BatchEngine>, Arc<RecordingEvents>) {
+    fn engine<P: EnginePorts>(ports: Arc<P>) -> (Arc<BatchEngine>, Arc<RecordingEvents>) {
         let events = Arc::new(RecordingEvents::default());
         (
             BatchEngine::new(ports, events.clone(), EngineConfig::default()),
@@ -1306,15 +1306,65 @@ mod tests {
         let extensions = serde_json::json!({ "adProfile": { "name": "方案甲" } });
         let batch = engine.create_batch(BatchDraft { extensions: Some(extensions.clone()), ..draft("", vec![], 1) });
         assert_eq!(Some(extensions.clone()), batch.extensions);
-        // 转存发生在这条批次还在队列里的时候：此时日志里应已有警告。
-        until(&engine, |s| s.batches.iter().any(|b| b.logs.iter().any(|l| l.message == "广告处理：删除失败")) || !s.histories.is_empty()).await;
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
         assert_eq!(vec![Some(extensions)], *ports.seen_extensions.lock().unwrap());
         let snap = engine.snapshot();
-        let logs: Vec<&LogEntry> = snap.batches.iter().flat_map(|b| b.logs.iter()).chain(snap.histories.iter().flat_map(|h| h.logs.iter().flatten())).collect();
+        let logs: Vec<&LogEntry> = snap.histories.iter().flat_map(|h| h.logs.iter().flatten()).collect();
         let warning = logs.iter().find(|l| l.message == "广告处理：删除失败").expect("警告应写入日志");
         assert_eq!((Tone::Warning, Some("t0".to_string())), (warning.tone, warning.item_title.clone()));
         let note = logs.iter().find(|l| l.message == "广告处理：已完成").expect("提示应写入日志");
         assert_eq!(Tone::Info, note.tone);
+    }
+
+    /// 没有重写 `transfer_with` 的端口（Lite 自己的写法）：带附加数据的批次也照常按 `transfer` 转存。
+    struct Plain(Arc<FakePorts>);
+
+    impl EnginePorts for Plain {
+        fn transfer(&self, a: String, s: String, f: String, t: String) -> PortFuture<'_, Result<TransferOutcome, BackendClientError>> {
+            self.0.transfer(a, s, f, t)
+        }
+        fn api_key_configured(&self) -> PortFuture<'_, bool> {
+            self.0.api_key_configured()
+        }
+        fn create_original_link(&self, a: String, t: String, s: String) -> PortFuture<'_, Result<String, BackendClientError>> {
+            self.0.create_original_link(a, t, s)
+        }
+        fn create_short_link(&self, t: String, o: String, target: ShortLinkTarget) -> PortFuture<'_, Result<ShortLinkResult, BackendClientError>> {
+            self.0.create_short_link(t, o, target)
+        }
+        fn mark_account_attention(&self, id: String, r: String) -> PortFuture<'_, ()> {
+            self.0.mark_account_attention(id, r)
+        }
+        fn load(&self) -> PortFuture<'_, Result<(Vec<Batch>, Vec<History>), BackendClientError>> {
+            self.0.load()
+        }
+        fn save_batch(&self, batch: Batch) -> PortFuture<'_, Result<(), BackendClientError>> {
+            self.0.save_batch(batch)
+        }
+        fn archive(&self, id: String, h: History) -> PortFuture<'_, Result<(), BackendClientError>> {
+            self.0.archive(id, h)
+        }
+    }
+
+    #[tokio::test]
+    async fn ports_without_transfer_with_ignore_the_batch_extensions() {
+        let inner = Arc::new(FakePorts::default());
+        let (engine, _events) = engine(Arc::new(Plain(inner.clone())));
+        let mut with_extensions = draft("", vec![], 1);
+        with_extensions.extensions = Some(serde_json::json!({ "host": 1 }));
+        engine.create_batch(with_extensions);
+        until(&engine, |s| s.batches.is_empty() && s.histories.len() == 1).await;
+        assert_eq!(1, inner.transfers.load(Ordering::SeqCst));
+        assert!(inner.seen_extensions.lock().unwrap().is_empty(), "默认实现不经过带上下文的路径");
+
+        // 其余端口只是原样转给内部实现。
+        let plain = Plain(inner.clone());
+        assert!(!plain.api_key_configured().await);
+        assert_eq!("L1", plain.create_original_link("a".into(), "t".into(), "s".into()).await.unwrap());
+        assert_eq!("https://s/c1", plain.create_short_link("t".into(), "o".into(), target("c1")).await.unwrap().short_url);
+        plain.mark_account_attention("acc".into(), "r".into()).await;
+        assert_eq!(vec!["acc".to_string()], *inner.attention.lock().unwrap());
+        assert!(plain.load().await.unwrap().0.is_empty());
     }
 
     #[tokio::test]

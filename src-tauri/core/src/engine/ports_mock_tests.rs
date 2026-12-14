@@ -137,6 +137,12 @@ async fn batches_and_history_round_trip_through_sqlite() {
     assert_eq!((0, 1), (batches.len(), history.len()));
     assert_eq!((done.id.clone(), done.total), (history[0].id.clone(), history[0].total));
 
+    // 宿主附加数据随批次存取。
+    let with_extensions = Batch { extensions: Some(serde_json::json!({ "host": { "k": 1 } })), ..batch.clone() };
+    let row = batch_to_row(&with_extensions);
+    assert_eq!(r#"{"host":{"k":1}}"#, row.extensions_json);
+    assert_eq!(with_extensions.extensions, batch_from_row(&row).unwrap().extensions);
+
     // 无法识别的状态 / 平台：读的时候跳过；损坏的 JSON 列按空处理。
     let mut row = batch_to_row(&batch);
     row.status = "weird".into();
