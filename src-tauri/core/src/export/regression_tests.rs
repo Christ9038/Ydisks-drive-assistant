@@ -82,8 +82,12 @@ fn assert_contract(dir: &Path, result: &XianyuExportResult) {
             // 多张图片用英文分号隔开
             for path in cell.split(';') {
                 assert!(!path.starts_with('/') && !path.contains(".."), "{}：路径不合法 {path}", file.file_name);
-                assert!(names.contains(path), "{}：{path} 不在压缩包里", file.file_name);
-                used.insert(path.to_string());
+                if names.contains(path) {
+                    used.insert(path.to_string());
+                } else {
+                    // 没找到图片的商品：图片列按配置预填文件名，等用户对着表格补图（不在压缩包里是预期的）。
+                    assert!(path.starts_with("images/"), "{}：预填路径写法不对 {path}", file.file_name);
+                }
             }
         }
         assert_eq!(used.len(), names.len(), "{}：压缩包里有没被引用的图片", file.file_name);
@@ -112,12 +116,12 @@ fn product_template_with_images_is_byte_exact() {
     ];
     let result = build_export_from_dir(&links, &options(XianyuTarget::ProductTemplate), dir.to_str().unwrap()).unwrap();
     assert_eq!(result.files.len(), 1);
-    // 图片按商品位置对应：第 0 个商品用 0/，第 1 个用 1/；第 2、3 个没有文件夹
+    // 图片按商品位置对应：第 0 个商品用 0/，第 1 个用 1/；第 2、3 个没有文件夹，图片列仍预填文件名（003、004），压缩包里没有它们
     let expected = "\u{feff}模板名称,标题,描述,价格,库存,邮费模式,图片,付款发货启用,付款发货内容,变量.link,变量.code\r\n\
 \"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"images/001.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/a\",\"x1\"\r\n\
 \"资源B\",\"资源B\",\"\",\"9.9\",\"5\",\"none\",\"images/002.png\",\"是\",\"T7\",\"https://pan.quark.cn/s/b\",\"\"\r\n\
-\"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"\",\"是\",\"T7\",\"https://pan.quark.cn/s/a2\",\"x2\"\r\n\
-\"没有图\",\"没有图\",\"\",\"9.9\",\"5\",\"none\",\"\",\"是\",\"T7\",\"https://pan.quark.cn/s/c\",\"x3\"\r\n";
+\"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"images/003.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/a2\",\"x2\"\r\n\
+\"没有图\",\"没有图\",\"\",\"9.9\",\"5\",\"none\",\"images/004.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/c\",\"x3\"\r\n";
     assert_eq!(result.files[0].content, expected);
     assert_eq!(result.files[0].file_name, "fixture-商品模板.csv");
     let plan = result.files[0].archive.as_ref().unwrap();
@@ -139,7 +143,7 @@ fn several_images_per_product_use_semicolons_and_stay_in_the_archive() {
     let mut opts = options(XianyuTarget::ProductTemplate);
     opts.image_numbers = Some("0-2".into());
     let result = build_export_from_dir(&[link("甲", "https://x/1", None)], &opts, dir.to_str().unwrap()).unwrap();
-    assert!(result.files[0].content.contains("\"images/001.jpg;images/002.jpg;images/003.png\""));
+    assert!(result.files[0].content.contains("\"images/001.jpg;images/001-1.jpg;images/001-2.png\""));
     assert_contract(&dir, &result);
 }
 
@@ -285,4 +289,61 @@ fn a_hundred_thousand_links_with_a_hundred_thousand_images_stay_fast() {
     // 每个压缩包最多 450 张、每个 CSV 最多 300 行：行数先到上限
     assert_eq!(result.files.len(), n.div_ceil(300));
     assert!(result.files.iter().all(|f| f.archive.as_ref().is_some_and(|a| a.entries.len() <= 300)));
+}
+
+#[test]
+fn image_column_is_prefilled_from_the_config_before_any_image_exists() {
+    // 导出时图片还没准备：没有图片文件夹、没有图片网址，也要按配置把文件名写进图片列，让用户对着表格准备。
+    let links = vec![link("甲", "https://x/1", None), link("乙", "https://x/2", None)];
+    let mut opts = options(XianyuTarget::ProductTemplate);
+    opts.image_numbers = Some("0,2".into());
+    let result = crate::export::xianyu::build_xianyu_export(&links, &opts).unwrap();
+    let content = &result.files[0].content;
+    assert!(content.contains("\"images/001.jpg;images/001-2.jpg\"") && content.contains("\"images/002.jpg;images/002-2.jpg\""), "{content}");
+    assert!(result.files[0].archive.is_none());
+    assert!(result.warnings.iter().any(|w| w.contains("预填") && w.contains("0,2")), "{:?}", result.warnings);
+    // 空文件夹同样预填；填了公共图片网址时不预填
+    let empty = folder("empty");
+    let from_dir = build_export_from_dir(&links, &opts, empty.to_str().unwrap()).unwrap();
+    assert_eq!(from_dir.files[0].content, *content);
+    opts.image_url = Some("https://img/a.jpg".into());
+    let with_url = crate::export::xianyu::build_xianyu_export(&links, &opts).unwrap();
+    assert!(with_url.files[0].content.contains("\"https://img/a.jpg\"") && !with_url.files[0].content.contains("images/"));
+}
+
+#[test]
+fn partial_and_full_matches_decide_which_warnings_appear() {
+    let mut opts = options(XianyuTarget::ProductTemplate);
+    opts.image_numbers = Some("0,1".into());
+    let links = vec![link("甲", "https://x/1", None), link("乙", "https://x/2", None)];
+    // 每个商品的每个编号都找到了：图片都在压缩包里，不再提示用户自己准备
+    let full = folder("full");
+    for rel in ["0/0.jpg", "0/1.jpg", "1/0.jpg", "1/1.jpg"] {
+        put(&full, rel, b"x");
+    }
+    let result = build_export_from_dir(&links, &opts, full.to_str().unwrap()).unwrap();
+    assert!(result.warnings.iter().all(|w| !w.contains("预填") && !w.contains("部分编号")), "{:?}", result.warnings);
+    assert_contract(&full, &result);
+    // 乙只有编号 0：缺的文件名仍预填，并提示补图
+    let part = folder("part");
+    for rel in ["0/0.jpg", "0/1.jpg", "1/0.jpg"] {
+        put(&part, rel, b"x");
+    }
+    let result = build_export_from_dir(&links, &opts, part.to_str().unwrap()).unwrap();
+    assert!(result.files[0].content.contains("\"images/002.jpg;images/002-1.jpg\""));
+    assert_eq!(result.files[0].archive.as_ref().unwrap().entries.len(), 3);
+    assert!(result.warnings.iter().any(|w| w.contains("1 个商品只找到了部分编号") && w.contains("1（乙）")), "{:?}", result.warnings);
+    assert!(result.warnings.iter().any(|w| w.contains("预填")));
+    assert_contract(&part, &result);
+    // 填了公共网址：只放找到的图，缺的不预填，也不提示
+    opts.image_url = Some("https://img/a.jpg".into());
+    let result = build_export_from_dir(&links, &opts, part.to_str().unwrap()).unwrap();
+    assert!(result.files[0].content.contains("\"images/002.jpg\"") && !result.files[0].content.contains("002-1"));
+    assert!(result.warnings.iter().all(|w| !w.starts_with("图片列已按")));
+    // 缺的编号不会预填，但要告诉用户这个商品的图比别的少
+    assert!(result.warnings.iter().any(|w| w.contains("1 个商品只找到了部分编号") && w.contains("不会预填") && w.contains("1（乙）")), "{:?}", result.warnings);
+    // 卡密组：残留的错误图片编号不影响导出
+    let mut card = options(XianyuTarget::CardBatch);
+    card.image_numbers = Some("甲".into());
+    assert!(crate::export::xianyu::build_xianyu_export(&links, &card).is_ok());
 }

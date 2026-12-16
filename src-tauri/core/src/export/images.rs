@@ -414,7 +414,8 @@ mod tests {
         let file = &result.files[0];
         // 默认只用编号 0
         assert!(file.content.contains("\"images/001.jpg\"") && file.content.contains("\"images/002.png\""));
-        assert!(!file.content.contains("images/003"));
+        // 没找到图片的商品（序号 2、3）：图片列按配置预填文件名，压缩包里没有它们
+        assert!(file.content.contains("\"images/003.jpg\"") && file.content.contains("\"images/004.jpg\""));
         let plan = file.archive.as_ref().unwrap();
         assert_eq!(plan.file_name, "Ydisks-虚拟商品-商品模板-图片.zip");
         assert_eq!(plan.bytes, 6);
@@ -450,8 +451,9 @@ mod tests {
         let result = build_export_from_dir(&[link("甲"), link("乙")], &opts, dir.to_str().unwrap()).unwrap();
         let content = &result.files[0].content;
         // 第一个商品两张；第二个商品只有编号 1
-        assert!(content.contains("\"images/001.jpg;images/002.png\""), "{content}");
-        assert!(content.contains("\"images/003.png\""), "{content}");
+        assert!(content.contains("\"images/001.jpg;images/001-1.png\""), "{content}");
+        // 第二个商品只有编号 1：编号 0 没找到也预填
+        assert!(content.contains("\"images/002.jpg;images/002-1.png\""), "{content}");
         assert_eq!(result.files[0].archive.as_ref().unwrap().entries.len(), 3);
         // 编号写错：整个导出失败并说明写法
         opts.image_numbers = Some("甲".into());
