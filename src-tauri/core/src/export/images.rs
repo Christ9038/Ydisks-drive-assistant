@@ -1,7 +1,7 @@
 //! 导出时给商品配图：每个商品一个子文件夹，从一个本机图片文件夹里按序号找图片，打成 ZIP 随 CSV 一起导入。
 //!
-//! 约定：图片文件夹里放子文件夹 `0`、`1`、`2`…，序号是商品在导出文件里的顺序（从 0 开始）；
-//! 子文件夹里的图片也从 0 开始编号：`0.jpg`、`1.jpg`…。一个商品可以有多张图，默认只用 `0`。
+//! 约定：图片文件夹里放子文件夹 `2`、`3`、`4`…，文件夹号是商品在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行；
+//! 多个 CSV 时整批连续编号）；子文件夹里的图片从 0 开始编号：`0.jpg`、`1.jpg`…。一个商品可以有多张图，默认用 `0` 和 `1`。
 //!
 //! 本模块会读本机文件，所以**不在**可移植命令注册表里：桌面端由原生命令调用，Pro 服务形态由 Pro 先检查
 //! `PRO_FS_ROOTS` 再调用。ZIP 的内容由前端回传的「文件名」重新在文件夹里解析，不信任前端给的路径。
@@ -150,10 +150,13 @@ impl ImageIndex {
     }
 }
 
+/// 留空时每个商品用哪几张图：批量商品不会只有一张图。
+pub const DEFAULT_IMAGE_NUMBERS: &str = "0,1";
+
 /// 一个商品最多使用多少张图片。
 pub const MAX_PICKS: usize = 20;
 
-/// 解析“使用哪几张图”：`0`、`0,1,2`、`0-2`，分隔符可以是逗号、顿号、空格；留空就是只用 `0`。
+/// 解析“使用哪几张图”：`0`、`0,1,2`、`0-2`，分隔符可以是逗号、顿号、空格；留空就是 [`DEFAULT_IMAGE_NUMBERS`]（`0,1`）。
 pub fn parse_numbers(spec: &str) -> Result<Vec<u32>, String> {
     let bad = || format!("图片编号“{}”写法不对，请写成 0 或 0,1,2 或 0-2", spec.trim());
     let mut numbers: Vec<u32> = Vec::new();
@@ -177,7 +180,7 @@ pub fn parse_numbers(spec: &str) -> Result<Vec<u32>, String> {
         }
     }
     if !any {
-        return Ok(vec![0]);
+        return parse_numbers(DEFAULT_IMAGE_NUMBERS);
     }
     if numbers.len() > MAX_PICKS {
         return Err(format!("一个商品最多使用 {MAX_PICKS} 张图片"));
@@ -380,9 +383,10 @@ mod tests {
     }
 
     #[test]
-    fn numbers_accept_lists_and_ranges_and_default_to_zero() {
-        assert_eq!(parse_numbers("").unwrap(), vec![0]);
-        assert_eq!(parse_numbers("  ").unwrap(), vec![0]);
+    fn numbers_accept_lists_and_ranges_and_default_to_zero_and_one() {
+        // 批量商品不会只有一张图：留空就是 0 和 1
+        assert_eq!(parse_numbers("").unwrap(), vec![0, 1]);
+        assert_eq!(parse_numbers("  ").unwrap(), vec![0, 1]);
         assert_eq!(parse_numbers("0").unwrap(), vec![0]);
         assert_eq!(parse_numbers("0,2、1，2 3").unwrap(), vec![0, 2, 1, 3]);
         assert_eq!(parse_numbers("0-2;5").unwrap(), vec![0, 1, 2, 5]);
@@ -403,57 +407,62 @@ mod tests {
     #[test]
     fn export_matches_images_by_product_position_and_builds_archive_plan() {
         let dir = temp_dir();
-        write(&dir, "0/0.jpg", b"aaaa");
-        write(&dir, "0/1.jpg", b"AA");
-        write(&dir, "1/0.png", b"bb");
-        // 序号 2 没有文件夹；序号 3 有文件夹但编号 0 缺失
-        write(&dir, "3/5.jpg", b"zz");
+        // 文件夹号 = 商品在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行）
+        write(&dir, "2/0.jpg", b"aaaa");
+        write(&dir, "2/1.jpg", b"AA");
+        write(&dir, "3/0.png", b"bb");
+        // 第 4 行没有文件夹；第 5 行有文件夹但编号 0、1 都缺失
+        write(&dir, "5/5.jpg", b"zz");
         let links = vec![link("资源A"), link("资源B"), link("资源C"), link("资源D")];
         let result = build_export_from_dir(&links, &options(), dir.to_str().unwrap()).unwrap();
         assert_eq!(result.files.len(), 1);
         let file = &result.files[0];
-        // 默认只用编号 0
-        assert!(file.content.contains("\"images/001.jpg\"") && file.content.contains("\"images/002.png\""));
-        // 没找到图片的商品（序号 2、3）：图片列按配置预填文件名，压缩包里没有它们
-        assert!(file.content.contains("\"images/003.jpg\"") && file.content.contains("\"images/004.jpg\""));
+        // 默认用编号 0 和 1：每个商品一个以行号命名的文件夹，一眼就知道图属于哪一行
+        assert!(file.content.contains("\"2/0.jpg;2/1.jpg\""));
+        // 第 3 行只有编号 0：编号 1 照样预填（.jpg）
+        assert!(file.content.contains("\"3/0.png;3/1.jpg\""));
+        // 没找到图片的商品（第 4、5 行）：图片列按配置预填路径，压缩包里没有它们
+        assert!(file.content.contains("\"4/0.jpg;4/1.jpg\"") && file.content.contains("\"5/0.jpg;5/1.jpg\""));
         let plan = file.archive.as_ref().unwrap();
         assert_eq!(plan.file_name, "Ydisks-虚拟商品-商品模板-图片.zip");
-        assert_eq!(plan.bytes, 6);
+        assert_eq!(plan.bytes, 8);
         assert_eq!(
             plan.entries,
             vec![
-                ArchiveEntry { zip_path: "images/001.jpg".into(), file_name: "0/0.jpg".into() },
-                ArchiveEntry { zip_path: "images/002.png".into(), file_name: "1/0.png".into() },
+                ArchiveEntry { zip_path: "2/0.jpg".into(), file_name: "2/0.jpg".into() },
+                ArchiveEntry { zip_path: "2/1.jpg".into(), file_name: "2/1.jpg".into() },
+                ArchiveEntry { zip_path: "3/0.png".into(), file_name: "3/0.png".into() },
             ]
         );
         let warning = result.warnings.iter().find(|w| w.contains("2 个商品没有找到图片")).expect("缺图提示");
-        assert!(warning.contains("2（资源C）") && warning.contains("3（资源D）"), "{warning}");
+        assert!(warning.contains("4（资源C）") && warning.contains("5（资源D）"), "{warning}");
+        assert!(result.warnings.iter().any(|w| w.contains("1 个商品只找到了部分编号") && w.contains("3（资源B）")), "{:?}", result.warnings);
         assert_eq!(result.first_rows.iter().map(|r| (r.index, r.title.as_str())).collect::<Vec<_>>(), vec![(0, "资源A"), (1, "资源B"), (2, "资源C"), (3, "资源D")]);
         // 打成 ZIP 并读回来
         let encoded = build_archive_base64(dir.to_str().unwrap(), &plan.entries).unwrap();
         let bytes = STANDARD.decode(encoded).unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(archive.len(), 2);
+        assert_eq!(archive.len(), 3);
         let mut content = String::new();
-        archive.by_name("images/001.jpg").unwrap().read_to_string(&mut content).unwrap();
+        archive.by_name("2/0.jpg").unwrap().read_to_string(&mut content).unwrap();
         assert_eq!(content, "aaaa");
     }
 
     #[test]
     fn several_images_per_product_are_joined_with_semicolons() {
         let dir = temp_dir();
-        write(&dir, "0/0.jpg", b"a");
-        write(&dir, "0/1.png", b"b");
-        write(&dir, "0/2.jpg", b"c");
-        write(&dir, "1/1.png", b"d");
+        write(&dir, "2/0.jpg", b"a");
+        write(&dir, "2/1.png", b"b");
+        write(&dir, "2/2.jpg", b"c");
+        write(&dir, "3/1.png", b"d");
         let mut opts = options();
         opts.image_numbers = Some("0-1".into());
         let result = build_export_from_dir(&[link("甲"), link("乙")], &opts, dir.to_str().unwrap()).unwrap();
         let content = &result.files[0].content;
-        // 第一个商品两张；第二个商品只有编号 1
-        assert!(content.contains("\"images/001.jpg;images/001-1.png\""), "{content}");
-        // 第二个商品只有编号 1：编号 0 没找到也预填
-        assert!(content.contains("\"images/002.jpg;images/002-1.png\""), "{content}");
+        // 第一个商品（第 2 行）两张
+        assert!(content.contains("\"2/0.jpg;2/1.png\""), "{content}");
+        // 第二个商品（第 3 行）只有编号 1：编号 0 没找到也预填
+        assert!(content.contains("\"3/0.jpg;3/1.png\""), "{content}");
         assert_eq!(result.files[0].archive.as_ref().unwrap().entries.len(), 3);
         // 编号写错：整个导出失败并说明写法
         opts.image_numbers = Some("甲".into());
@@ -463,8 +472,8 @@ mod tests {
     #[test]
     fn public_image_url_is_the_fallback_and_oversized_images_are_reported() {
         let dir = temp_dir();
-        write(&dir, "0/0.jpg", b"x");
-        fs::File::create(dir.join("1/0.jpg").parent().map(|p| { fs::create_dir_all(p).unwrap(); dir.join("1/0.jpg") }).unwrap())
+        write(&dir, "2/0.jpg", b"x");
+        fs::File::create(dir.join("3/0.jpg").parent().map(|p| { fs::create_dir_all(p).unwrap(); dir.join("3/0.jpg") }).unwrap())
             .unwrap()
             .set_len(MAX_IMAGE_BYTES + 1)
             .unwrap();
@@ -472,10 +481,11 @@ mod tests {
         opts.image_url = Some("https://img/default.jpg".into());
         let result = build_export_from_dir(&[link("有图"), link("大图")], &opts, dir.to_str().unwrap()).unwrap();
         let content = &result.files[0].content;
-        assert!(content.contains("\"images/001.jpg\"") && content.contains("\"https://img/default.jpg\""));
+        // 填了公共网址：有图的商品只放找到的图，一张都没找到的商品用网址
+        assert!(content.contains("\"2/0.jpg\"") && content.contains("\"https://img/default.jpg\""));
         // 有商品图片网址时，没有图片不再提示
         assert!(!result.warnings.iter().any(|w| w.contains("没有找到图片")));
-        assert!(result.warnings.iter().any(|w| w.starts_with("1 张图片超过 10 MiB") && w.contains("1/0.jpg")));
+        assert!(result.warnings.iter().any(|w| w.starts_with("1 张图片超过 10 MiB") && w.contains("3/0.jpg")));
         assert!(build_export_from_dir(&[], &opts, dir.join("none").to_str().unwrap()).is_err());
     }
 
@@ -522,7 +532,7 @@ mod tests {
     #[test]
     fn write_export_files_saves_everything_and_never_overwrites() {
         let pics = temp_dir();
-        write(&pics, "0/0.jpg", b"jjj");
+        write(&pics, "2/0.jpg", b"jjj");
         let out = temp_dir();
         let result = build_export_from_dir(&[link("甲")], &options(), pics.to_str().unwrap()).unwrap();
         let written = write_export_files(out.to_str().unwrap(), &result.files, pics.to_str().unwrap()).unwrap();
