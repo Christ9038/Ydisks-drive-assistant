@@ -148,6 +148,17 @@ struct State {
 pub struct MockServer {
     origin: String,
     state: Arc<Mutex<State>>,
+    _listener: Arc<ListenerTask>,
+}
+
+/// 监听任务：最后一个 [`MockServer`] 克隆被丢弃时停掉，端口和文件句柄随之释放。
+/// 故障矩阵会起几百个模拟服务，不释放的话在 macOS 默认的 256 个句柄上限下会 `Too many open files`。
+struct ListenerTask(tokio::task::JoinHandle<()>);
+
+impl Drop for ListenerTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl MockServer {
@@ -157,7 +168,7 @@ impl MockServer {
         let origin = format!("http://{}", listener.local_addr().expect("模拟服务地址"));
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
-        tokio::spawn(async move {
+        let accepting = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let state = shared.clone();
                 tokio::spawn(async move {
@@ -165,7 +176,7 @@ impl MockServer {
                 });
             }
         });
-        Self { origin, state }
+        Self { origin, state, _listener: Arc::new(ListenerTask(accepting)) }
     }
 
     /// 登记：`method` + 网址前缀（如 `https://pan.baidu.com/share/list`，忽略查询串）一直返回 `body`。
