@@ -53,16 +53,16 @@ pub struct ExportLink {
     pub passcode: Option<String>,
 }
 
-/// 商品在导出文件里的行号（表头是第 1 行，第一个商品是第 2 行）。多个 CSV 时整批连续编号，
-/// 这样一个图片文件夹就能对应整批导出，不会在第二个 CSV 里重新从 2 开始撞号。
-fn line_of(position: usize) -> usize {
-    position + 2
+/// 商品在它所在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行）。每个 CSV 各自从 2 开始：用户打开哪个文件，
+/// 就对着哪个文件的行号准备图片。
+fn line_of(row_in_file: usize) -> usize {
+    row_in_file + 2
 }
 
 /// 图片列里预填的路径：`<行号>/<图片编号>.<扩展名>`，如 `2/0.jpg`。每个商品一个文件夹，看路径就知道属于哪一行；
 /// 只由配置和行号决定，用户导出前就能对着表格准备图片。
-fn planned_path(position: usize, number: u32, ext: &str) -> String {
-    format!("{}/{number}.{ext}", line_of(position))
+fn planned_path(row_in_file: usize, number: u32, ext: &str) -> String {
+    format!("{}/{number}.{ext}", line_of(row_in_file))
 }
 
 /// 导出选项。
@@ -282,13 +282,37 @@ pub fn build_xianyu_export(
     build_xianyu_export_with_images(links, options, None)
 }
 
-/// 同 [`build_xianyu_export`]；`images` 为本机图片文件夹里的图片时，按商品序号找它的图片（`序号/编号.jpg`），
-/// 每个 CSV 配一个图片 ZIP。
+/// 同 [`build_xianyu_export`]；`images` 为本机图片文件夹里的图片时，按商品在 CSV 里的行号找它的图片（`行号/编号.jpg`），
+/// 并配一个图片 ZIP。
 ///
-/// 图片列按“图片编号”配置预填 `images/<行号>.<扩展名>`：找到的图用真实扩展名并放进 ZIP；没找到的（用户导出前
+/// 图片列按“图片编号”配置预填 `<行号>/<编号>.<扩展名>`：找到的图用真实扩展名并放进 ZIP；没找到的（用户导出前
 /// 还没准备图片）照样预填、扩展名固定 `jpg`，**这些路径不在 ZIP 里**，要用户对着表格补。只有填了商品图片网址时，
 /// 一张都没找到的商品才用网址，且不再预填。
+///
+/// 每个 CSV 的行号都从 2 开始，所以本机图片文件夹只能对应**一个**文件：导出要拆成多个文件时（行数或图片压缩包
+/// 超过上限），不再自动匹配图片，只预填路径并提示用户对着每个 CSV 分别准备。
 pub fn build_xianyu_export_with_images(
+    links: &[ExportLink],
+    options: &XianyuExportOptions,
+    images: Option<&[ImageFile]>,
+) -> Result<XianyuExportResult, String> {
+    let result = build_files(links, options, images)?;
+    if images.is_none() || result.files.len() <= 1 {
+        return Ok(result);
+    }
+    let count = result.files.len();
+    let mut result = build_files(links, options, None)?;
+    result.warnings.insert(
+        0,
+        format!(
+            "导出要拆成 {count} 个文件（每个文件有行数上限，图片压缩包也有张数与大小上限），而每个 CSV 的行号都从 2 开始，一个图片文件夹对应不了多个文件：已不再自动匹配所选图片文件夹。请对着每个 CSV 分别准备图片，也可以减少一次导出的数量。"
+        ),
+    );
+    Ok(result)
+}
+
+/// 生成文件。`images` 有值时按行号匹配本机图片；调用方保证只在结果是单个文件时才采用带图片的结果。
+fn build_files(
     links: &[ExportLink],
     options: &XianyuExportOptions,
     images: Option<&[ImageFile]>,
@@ -320,8 +344,6 @@ pub fn build_xianyu_export_with_images(
     let mut row_images: Vec<Vec<usize>> = Vec::new();
     // 与 rows 一一对应：每个图片编号在图片文件夹里的命中（与 `numbers` 等长；没有图片文件夹时为空）。
     let mut row_hits: Vec<Vec<Option<usize>>> = Vec::new();
-    // 与 rows 一一对应：商品在整批里的位置（从 0 开始），行号 = 位置 + 2。
-    let mut row_positions: Vec<usize> = Vec::new();
     // 只找到一部分编号的商品（图片列里有预填的文件名在压缩包里没有）。
     let mut partial: Vec<String> = Vec::new();
     let mut titles: Vec<String> = Vec::new();
@@ -405,7 +427,6 @@ pub fn build_xianyu_export_with_images(
         rows.push(row);
         row_images.push(matched);
         row_hits.push(hits);
-        row_positions.push(position);
         titles.push(title.to_string());
     }
     let first_rows: Vec<RowPreview> =
@@ -418,7 +439,7 @@ pub fn build_xianyu_export_with_images(
         // 选了图片文件夹且每个商品都匹配上时，图片都在压缩包里，不用再提示用户自己准备。
         if image.is_empty() && (images.is_none() || !unmatched.is_empty() || !partial.is_empty()) {
             warnings.push(format!(
-                "图片列已按“图片编号 {}”预填路径（如 2/0.jpg;2/1.jpg）：文件夹号就是商品在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行），多个 CSV 时行号接着上一个文件继续。请按表格给每个商品建一个文件夹，图片文件名与表格里完全一致（包括扩展名，没有图片可参照时一律是 .jpg），打成 ZIP 与 CSV 一起导入；也可以选择商品图片文件夹自动打包。",
+                "图片列已按“图片编号 {}”预填路径（如 2/0.jpg;2/1.jpg）：文件夹号就是商品在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行），每个 CSV 的行号都从 2 开始。请按表格给每个商品建一个文件夹，图片文件名与表格里完全一致（包括扩展名，没有图片可参照时一律是 .jpg），打成 ZIP 与 CSV 一起导入；也可以选择商品图片文件夹自动打包。",
                 if trimmed(&options.image_numbers).is_empty() { DEFAULT_IMAGE_NUMBERS } else { trimmed(&options.image_numbers) }
             ));
         }
@@ -502,7 +523,7 @@ pub fn build_xianyu_export_with_images(
         let mut chunk_rows: Vec<Vec<String>> = chunk.iter().map(|&index| rows[index].clone()).collect();
         let mut entries: Vec<ArchiveEntry> = Vec::new();
         let mut archive_bytes = 0u64;
-        for (row, &index) in chunk_rows.iter_mut().zip(chunk) {
+        for (row_in_file, (row, &index)) in chunk_rows.iter_mut().zip(chunk).enumerate() {
             if target == XianyuTarget::CardBatch {
                 continue;
             }
@@ -520,7 +541,7 @@ pub fn build_xianyu_export_with_images(
                     continue;
                 }
                 let ext = hit.map_or("jpg", |i| list[i].ext.as_str());
-                let zip_path = planned_path(row_positions[index], number, ext);
+                let zip_path = planned_path(row_in_file, number, ext);
                 if let Some(i) = hit {
                     archive_bytes += list[i].size;
                     entries.push(ArchiveEntry { zip_path: zip_path.clone(), file_name: list[i].file_name.clone() });
@@ -730,34 +751,41 @@ mod tests {
     }
 
     #[test]
-    fn archives_are_split_by_entry_count_and_byte_budget() {
-        // 超过 450 张：商品模板每片最多 300 行，同时每个 ZIP 最多 450 张
+    fn splitting_into_several_files_stops_auto_matching_and_every_file_restarts_at_line_two() {
+        // 超过 300 行：拆成两个文件。每个 CSV 的行号都从 2 开始，一个图片文件夹对应不了两个文件：不自动匹配，不打包
         let images: Vec<ImageFile> = (0..460).map(|n| synthetic(n + 2, 0, "jpg", 10)).collect();
         let links: Vec<ExportLink> = (0..460).map(|n| link(&format!("t{n}"), Provider::Quark, "https://a")).collect();
         let mut options = opts(XianyuTarget::ProductTemplate);
         options.price = Some("1".into());
         let result = build_xianyu_export_with_images(&links, &options, Some(&images)).unwrap();
         assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![300, 160]);
-        // 大图：每张 30 MiB，一个 ZIP 最多放两张
+        assert!(result.files.iter().all(|f| f.archive.is_none()));
+        assert!(result.warnings[0].contains("拆成 2 个文件") && result.warnings[0].contains("不再自动匹配"), "{:?}", result.warnings);
+        // 第二个文件的第一个商品也是第 2 行：路径从 2/ 开始，对着打开的文件准备图片
+        let second = result.files[1].content.trim_start_matches('\u{feff}').lines().nth(1).unwrap().to_string();
+        assert!(second.contains("\"2/0.jpg;2/1.jpg\""), "{second}");
+        let first_file_last = result.files[0].content.lines().last().unwrap();
+        assert!(first_file_last.contains("\"301/0.jpg;301/1.jpg\""), "{first_file_last}");
+        // 图片压缩包超过大小上限（每张 30 MiB，3 个商品）：同样拆成多个文件，同样不自动匹配
         let big: Vec<ImageFile> = (0..3).map(|n| synthetic(n + 2, 0, "png", 30 << 20)).collect();
         let links: Vec<ExportLink> = (0..3).map(|n| link(&format!("g{n}"), Provider::Quark, "https://a")).collect();
         let result = build_xianyu_export_with_images(&links, &options, Some(&big)).unwrap();
-        assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![2, 1]);
-        assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-商品模板-1.csv");
-        assert_eq!(result.files[1].archive.as_ref().unwrap().file_name, "Ydisks-虚拟商品-商品模板-2-图片.zip");
-        // 第二片的行号接着第一片继续（第 3 个商品是第 4 行），同一个图片文件夹能对应整批
-        assert!(result.files[1].content.contains("4/0.png"));
-        // 没有图片的行不占 ZIP 名额
+        assert_eq!(result.files.len(), 1);
+        assert!(result.files[0].archive.is_none() && result.warnings[0].contains("拆成"), "{:?}", result.warnings);
+        assert!(result.files[0].content.contains("\"4/0.jpg;4/1.jpg\""));
+        // 没有图片的行不占 ZIP 名额，也不产生压缩包
         let none = build_xianyu_export_with_images(&links, &options, Some(&[])).unwrap();
         assert!(none.files[0].archive.is_none());
-        // 单行就超过预算时不会产生空片
+        // 单个商品的图片就超过预算时也只有一个文件，照常打包（不会产生空文件）
         let huge = vec![synthetic(2, 0, "png", 90 << 20)];
         let result = build_xianyu_export_with_images(&links[..1], &options, Some(&huge)).unwrap();
         assert_eq!(result.files.len(), 1);
-        // 一个商品用多张图：按张数与大小一起算预算（每个商品两张 30 MiB，一个 ZIP 放不下两个商品）
+        assert!(result.files[0].archive.is_some());
+        // 一个商品用多张图：每个商品两张 20 MiB，一个 ZIP 放不下两个商品 → 拆成多个文件，不自动匹配
         options.image_numbers = Some("0,1".into());
         let pairs: Vec<ImageFile> = (0..2).flat_map(|n| (0..2).map(move |k| synthetic(n + 2, k, "png", 20 << 20))).collect();
         let result = build_xianyu_export_with_images(&links[..2], &options, Some(&pairs)).unwrap();
-        assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![1, 1]);
+        assert_eq!(result.files.len(), 1);
+        assert!(result.files[0].archive.is_none() && result.warnings[0].contains("拆成 2 个文件"), "{:?}", result.warnings);
     }
 }

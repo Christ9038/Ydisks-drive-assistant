@@ -181,7 +181,7 @@ fn awkward_titles_stay_safe_and_images_follow_position_not_title() {
 }
 
 #[test]
-fn large_exports_split_with_each_csv_owning_its_own_archive() {
+fn large_exports_split_into_files_that_each_restart_at_line_two_without_auto_matching() {
     let dir = folder("split");
     for n in 0..310 {
         put(&dir, &format!("{}/0.jpg", n + 2), &[n as u8]);
@@ -190,11 +190,11 @@ fn large_exports_split_with_each_csv_owning_its_own_archive() {
     let result = build_export_from_dir(&links, &options(XianyuTarget::ProductTemplate), dir.to_str().unwrap()).unwrap();
     assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![300, 10]);
     assert_eq!(result.files[1].file_name, "fixture-商品模板-2.csv");
-    // 第二个压缩包只含自己的图片；行号接着第一个文件继续（第 301 个商品是第 302 行），一个图片文件夹能对应整批
-    let second = result.files[1].archive.as_ref().unwrap();
-    assert_eq!(second.entries.len(), 10);
-    assert_eq!(second.entries[0].zip_path, "302/0.jpg");
-    assert_eq!(second.entries[0].file_name, "302/0.jpg");
+    // 每个 CSV 的行号都从 2 开始，一个图片文件夹对应不了多个文件：不自动匹配、不打包，只预填路径并提示
+    assert!(result.files.iter().all(|f| f.archive.is_none()));
+    assert!(result.warnings.iter().any(|w| w.contains("拆成 2 个文件")), "{:?}", result.warnings);
+    let second = result.files[1].content.trim_start_matches('\u{feff}').lines().nth(1).unwrap().to_string();
+    assert!(second.contains("\"2/0.jpg;2/1.jpg\""), "{second}");
     assert_contract(&dir, &result);
 }
 
@@ -291,9 +291,10 @@ fn a_hundred_thousand_links_with_a_hundred_thousand_images_stay_fast() {
     let result = build_xianyu_export_with_images(&links, &options(XianyuTarget::ProductTemplate), Some(&images)).unwrap();
     assert!(started.elapsed().as_secs() < 30, "导出十万条用了 {:?}", started.elapsed());
     assert_eq!(result.exported, n);
-    // 每个压缩包最多 450 张、每个 CSV 最多 300 行：行数先到上限
+    // 每个 CSV 最多 300 行
     assert_eq!(result.files.len(), n.div_ceil(300));
-    assert!(result.files.iter().all(|f| f.archive.as_ref().is_some_and(|a| a.entries.len() <= 300)));
+    // 要拆成多个文件时不自动匹配图片：不打包
+    assert!(result.files.iter().all(|f| f.archive.is_none()));
 }
 
 #[test]
