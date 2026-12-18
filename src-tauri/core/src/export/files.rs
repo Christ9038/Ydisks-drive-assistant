@@ -9,9 +9,16 @@ use std::path::Path;
 
 use super::xianyu::ExportFile;
 
-/// 文件名只能是一个名字：不含目录分隔符，不是 `.` / `..`。
+/// 文件名只能是一个名字：不含目录分隔符和 `:`（Windows 上 `C:x.csv` 会整个替换掉目标文件夹），不是 `.` / `..`。
 fn valid_file_name(name: &str) -> bool {
-    !name.trim().is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+    !name.trim().is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != ".."
+}
+
+/// 删掉本次已经写出的文件（尽力而为：删不掉也只能如实返回原来的写入错误）。
+fn remove_all(paths: &[std::path::PathBuf]) {
+    for path in paths {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// 把一批导出文件一次写进一个文件夹。已有同名文件时整批都不写（不覆盖用户的文件）；返回写出的文件个数。
@@ -29,18 +36,23 @@ pub fn write_export_files(dir: &str, files: &[ExportFile]) -> Result<usize, Stri
         if !seen.insert(name) {
             return Err(format!("同一批里有重名文件：{name}"));
         }
-        if root.join(name).exists() {
+        // symlink_metadata 不跟随链接：悬空链接也算“已有同名”，避免写到一半才失败。
+        if root.join(name).symlink_metadata().is_ok() {
             return Err(format!("文件夹里已有同名文件：{name}，请换一个文件夹"));
         }
     }
+    let mut created = Vec::new();
     for file in files {
-        // create_new：目标已存在（含悬空符号链接）就失败，绝不覆盖、也不顺着链接写到文件夹外面。
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(root.join(&file.file_name))
-            .and_then(|mut out| out.write_all(file.content.as_bytes()))
-            .map_err(|e| format!("写入 {} 失败：{e}", file.file_name))?;
+        let path = root.join(&file.file_name);
+        // create_new：绝不覆盖已有文件。写到一半失败（如磁盘满）时删掉本次新建的文件，方便原样重试。
+        let written = fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut out| {
+            created.push(path.clone());
+            out.write_all(file.content.as_bytes())
+        });
+        if let Err(e) = written {
+            remove_all(&created);
+            return Err(format!("写入 {} 失败：{e}", file.file_name));
+        }
     }
     Ok(files.len())
 }
@@ -89,19 +101,31 @@ mod tests {
         let out = temp_dir();
         let elsewhere = temp_dir().join("escaped.csv");
         std::os::unix::fs::symlink(&elsewhere, out.join("a.csv")).unwrap();
-        assert!(write_export_files(out.to_str().unwrap(), &[file("a.csv", "x")]).is_err());
-        assert!(!elsewhere.exists());
+        // 整批都不写：排在前面的文件也不能落盘
+        let err = write_export_files(out.to_str().unwrap(), &[file("first.csv", "1"), file("a.csv", "x")]).unwrap_err();
+        assert!(err.contains("已有同名文件"), "{err}");
+        assert!(!elsewhere.exists() && !out.join("first.csv").exists());
     }
 
     #[test]
     fn rejects_bad_names_and_bad_folders() {
         let out = temp_dir();
-        for name in ["../x.csv", "a/b.csv", "a\\b.csv", "..", ".", " "] {
+        for name in ["../x.csv", "a/b.csv", "a\\b.csv", "C:x.csv", "..", ".", " "] {
             assert!(write_export_files(out.to_str().unwrap(), &[file(name, "x")]).unwrap_err().contains("文件名无效"), "{name}");
         }
         assert!(write_export_files(out.join("none").to_str().unwrap(), &[]).unwrap_err().contains("无法读取保存文件夹"));
         fs::write(out.join("plain.csv"), "x").unwrap();
         assert!(write_export_files(out.join("plain.csv").to_str().unwrap(), &[]).unwrap_err().contains("不是文件夹"));
+    }
+
+    #[test]
+    fn a_failed_write_removes_what_this_batch_created() {
+        let out = temp_dir();
+        // 文件名超过系统上限：第二个文件创建失败
+        let long = format!("{}.csv", "x".repeat(300));
+        let err = write_export_files(out.to_str().unwrap(), &[file("a.csv", "1"), file(&long, "2")]).unwrap_err();
+        assert!(err.contains("失败") || err.contains("无法"), "{err}");
+        assert!(!out.join("a.csv").exists());
     }
 
     #[cfg(unix)]

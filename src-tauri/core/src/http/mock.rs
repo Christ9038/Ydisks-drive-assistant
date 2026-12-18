@@ -139,6 +139,8 @@ struct Route {
 struct State {
     routes: Vec<Route>,
     requests: Vec<Recorded>,
+    /// 故障注入：第几个请求（从 0 数）改用这个响应；`None` 表示直接断开连接。
+    fault: Option<(usize, Option<MockResponse>)>,
 }
 
 /// 模拟网盘 API 服务。
@@ -187,6 +189,12 @@ impl MockServer {
         self
     }
 
+    /// 让按到达顺序的第 `nth` 个请求（从 0 数）出故障：返回 `response`，`None` 则不回应直接断开。
+    pub fn fail_nth(&self, nth: usize, response: Option<MockResponse>) -> &Self {
+        self.state.lock().unwrap().fault = Some((nth, response));
+        self
+    }
+
     /// 在模拟作用域里执行：其中发出的网盘请求都会发到本服务。
     pub async fn run<F: Future>(&self, future: F) -> F::Output {
         MOCK_ORIGIN.scope(self.origin.clone(), future).await
@@ -214,6 +222,72 @@ impl MockServer {
     pub fn paths(&self) -> Vec<String> {
         self.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect()
     }
+}
+
+/// 故障矩阵用的各种坏响应；`None` 表示连接中断。
+pub fn faults() -> Vec<(&'static str, Option<MockResponse>)> {
+    vec![
+        ("HTTP 500", Some(MockResponse::status(500, serde_json::json!({})))),
+        ("HTTP 429", Some(MockResponse::text(429, "Too Many Requests"))),
+        ("HTTP 403 拦截页", Some(MockResponse::text(403, "<html>forbidden</html>"))),
+        ("200 网页", Some(MockResponse::text(200, "<!doctype html><html>验证</html>"))),
+        ("200 空正文", Some(MockResponse::text(200, ""))),
+        ("200 截断 JSON", Some(MockResponse::text(200, "{\"errno\":0,\"data\":{"))),
+        ("200 空对象", Some(MockResponse::json(serde_json::json!({})))),
+        ("200 null", Some(MockResponse::json(Value::Null))),
+        ("200 数组", Some(MockResponse::json(serde_json::json!([])))),
+        ("200 data 为 null", Some(MockResponse::json(serde_json::json!({ "status": 200, "code": 0, "errno": 0, "data": null, "list": null, "files": null })))),
+        ("连接中断", None),
+    ]
+}
+
+/// 故障注入矩阵：先跑一遍正常流程，再对它的每一步请求分别注入 [`faults`] 里的每种故障。
+/// 返回发现的问题（空表示通过）。要求：不卡死；要么报出有内容的错误，要么结果与正常完全一致（绝不“假成功”）；
+/// 写请求（非 GET）不会比正常流程发得多（不重复转存、不重复建分享、不重复删除）。
+/// `tolerated` 返回真表示这个“结果不同”是可接受的（如接口本来就没有可校验的返回值）。
+pub async fn fault_matrix<M, MF, O, OF>(name: &str, make: M, op: O, tolerated: impl Fn(&str, &str) -> bool) -> Vec<String>
+where
+    M: Fn() -> MF,
+    MF: Future<Output = MockServer>,
+    O: Fn() -> OF,
+    OF: Future<Output = Result<String, crate::error::BackendClientError>>,
+{
+    let happy = make().await;
+    let expected = match happy.run(op()).await {
+        Ok(value) => value,
+        Err(e) => return vec![format!("{name} 正常流程失败：{}", e.message)],
+    };
+    let steps = happy.paths();
+    let writes = |paths: &[String]| paths.iter().filter(|p| !p.starts_with("GET")).cloned().collect::<Vec<_>>();
+    let happy_writes = writes(&steps);
+    let mut problems = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        for (label, fault) in faults() {
+            let server = make().await;
+            server.fail_nth(index, fault);
+            let case = format!("{name} 第{}步 {step} 注入[{label}]", index + 1);
+            match tokio::time::timeout(std::time::Duration::from_secs(20), server.run(op())).await {
+                Err(_) => problems.push(format!("{case}：超时卡住")),
+                Ok(Err(e)) if e.message.trim().is_empty() => problems.push(format!("{case}：错误信息为空")),
+                Ok(Ok(got)) if got != expected && !tolerated(step, label) => {
+                    problems.push(format!("{case}：假成功，结果 {got}（正常为 {expected}）"));
+                }
+                // 写请求拿到异常响应却报成功：可能什么都没做就告诉用户“完成了”。
+                // “200 data 为 null”里带着各平台的成功标记（status/code/errno），按成功处理是对的。
+                Ok(Ok(_)) if !step.starts_with("GET") && label != "200 data 为 null" && !tolerated(step, label) => {
+                    problems.push(format!("{case}：写请求响应异常却报成功"));
+                }
+                Ok(_) => {}
+            }
+            let sent = writes(&server.paths());
+            if let Some(path) = sent.iter().find(|path| {
+                sent.iter().filter(|p| p == path).count() > happy_writes.iter().filter(|p| p == path).count()
+            }) {
+                problems.push(format!("{case}：写请求重复发送 {path}"));
+            }
+        }
+    }
+    problems
 }
 
 fn strip_scheme(url: &str) -> &str {
@@ -261,12 +335,17 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) -> std::io::Resu
     let response = {
         let mut state = state.lock().unwrap();
         state.requests.push(Recorded { method: method.clone(), path: path.clone(), query, headers, body });
-        state
+        let fault = state.fault.as_ref().filter(|(nth, _)| *nth + 1 == state.requests.len()).map(|(_, r)| r.clone());
+        if let Some(None) = fault {
+            return Ok(());
+        }
+        let routed = state
             .routes
             .iter_mut()
             .find(|r| r.method == method && r.path == path)
             .map(|r| if r.responses.len() > 1 { r.responses.pop_front().unwrap() } else { r.responses[0].clone() })
-            .unwrap_or_else(|| MockResponse::status(404, serde_json::json!({ "mock": "未登记的接口", "path": path })))
+            .unwrap_or_else(|| MockResponse::status(404, serde_json::json!({ "mock": "未登记的接口", "path": path })));
+        fault.flatten().unwrap_or(routed)
     };
     let extra: String = response.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
     let reply = format!(

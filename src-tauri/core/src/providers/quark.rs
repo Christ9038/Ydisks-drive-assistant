@@ -369,7 +369,10 @@ pub async fn quark_list_all(cookie: &str, pdir_fid: &str, stage: &str) -> Result
         ]);
         let url = url_with_params("https://drive-pc.quark.cn/1/clouddrive/file/sort", &params);
         let data = quark_get(cookie, &url, stage).await?;
-        let items = data.get("list").and_then(Value::as_array).cloned().unwrap_or_default();
+        // 空目录返回的是空数组；没有 list 字段说明响应异常，不能当成“目录是空的”。
+        let items = data.get("list").and_then(Value::as_array).cloned().ok_or_else(|| {
+            backend_error(stage, -4, "夸克目录接口未返回文件列表，请稍后重试")
+        })?;
         let last = items.len() < QUARK_LIST_PAGE;
         all.extend(items);
         if last {
@@ -440,18 +443,19 @@ pub async fn quark_detail_page(
         .and_then(Value::as_i64)
         .unwrap_or_default();
     if status != 200 {
-        return Err(backend_error(
-            "quark_detail",
-            status as i32,
-            as_string(response.get("message")),
-        ));
+        let mut message = as_string(response.get("message"));
+        if message.is_empty() {
+            message = format!("读取夸克分享内容失败（status={status}），请稍后重试");
+        }
+        return Err(backend_error("quark_detail", status as i32, message));
     }
+    // 空目录返回的是空数组；没有 list 字段说明响应异常，不能当成“分享里没有文件”。
     let list = response
         .get("data")
         .and_then(|data| data.get("list"))
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| backend_error("quark_detail", -4, "夸克分享接口未返回文件列表，请稍后重试"))?;
     let total = response
         .get("metadata")
         .and_then(|metadata| metadata.get("_total"))

@@ -169,7 +169,8 @@ async fn baidu_list_page(cookie: &str, path: &str, bdstoken: &str, page: usize) 
     );
     let data = run_http_json_request::<Value>("GET", &url, &headers, None, "baidu_list", 30).await?;
     match data.get("errno").and_then(Value::as_i64).unwrap_or(-1) {
-        0 => Ok(data.get("list").and_then(Value::as_array).cloned().unwrap_or_default()),
+        // 空目录返回的是空数组；没有 list 字段说明响应异常，不能当成“目录是空的”。
+        0 => data.get("list").and_then(Value::as_array).cloned().ok_or_else(|| backend_error("baidu_list", -4, "百度目录接口未返回文件列表，请稍后重试")),
         BAIDU_NOT_FOUND => Ok(Vec::new()),
         errno => Err(backend_error(
             "baidu_list",
@@ -271,6 +272,13 @@ fn baidu_share_list_from_data(
     data: &Value,
     stage: &str,
 ) -> Result<BaiduShareList, BackendClientError> {
+    let listed = ["list", "file_list", "share_file_list"].iter().any(|key| {
+        data.get(key).is_some_and(|v| v.is_array() || v.get("list").is_some_and(Value::is_array))
+    });
+    if !listed {
+        // 连列表字段都没有说明响应异常，和“分享是空的”分开报，链接检测不会因此判成空分享。
+        return Err(backend_error(stage, -4, "百度分享接口未返回文件列表，请稍后重试"));
+    }
     let file_list = value_array_from(data, "list")
         .if_empty_then(|| value_array_from(data, "file_list"))
         .if_empty_then(|| value_array_from(data, "share_file_list"));

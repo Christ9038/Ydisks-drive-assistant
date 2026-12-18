@@ -35,8 +35,17 @@ fn options(target: XianyuTarget) -> XianyuExportOptions {
     }
 }
 
+/// 每个 CSV 引用的图片数不超过上限（照表打包后能整包导入）。
+fn assert_image_budget(result: &XianyuExportResult) {
+    for file in &result.files {
+        let images = file.content.matches(".jpg").count();
+        assert!(images <= super::xianyu::MAX_IMAGES_PER_FILE, "{}：{images} 张图片", file.file_name);
+    }
+}
+
 /// 每个 CSV 都要满足的约定：BOM、CRLF、表头不加引号；图片列的路径合法，且第 n 行（表头是第 1 行）的路径是 `n/<编号>.jpg`。
 fn assert_contract(result: &XianyuExportResult) {
+    assert_image_budget(result);
     for file in &result.files {
         assert!(file.content.starts_with('\u{feff}'), "{}：缺少 BOM", file.file_name);
         assert!(file.content.ends_with("\r\n"), "{}：行尾不是 CRLF", file.file_name);
@@ -77,7 +86,7 @@ fn product_template_is_byte_exact_with_one_folder_per_product() {
     assert_eq!(result.files[0].content, expected);
     assert_eq!(result.files[0].file_name, "fixture-商品模板.csv");
     // 提示里写明规则：行号文件夹、图片文件名要与表格一致
-    assert!(result.warnings.iter().any(|w| w.starts_with("图片列已按“图片编号 0,1”预填路径") && w.contains("2/0.jpg;2/1.jpg") && w.contains("打成 ZIP")), "{:?}", result.warnings);
+    assert!(result.warnings.iter().any(|w| w.starts_with("图片列已按每个商品 2 张图预填路径") && w.contains("2/0.jpg;2/1.jpg") && w.contains("压缩成 ZIP")), "{:?}", result.warnings);
     assert_contract(&result);
 }
 
@@ -122,13 +131,13 @@ fn awkward_titles_stay_safe_and_image_paths_follow_the_row_not_the_title() {
 fn large_exports_split_into_files_that_each_restart_at_line_two() {
     let links: Vec<_> = (0..310).map(|n| link(&format!("t{n}"), &format!("https://x/{n}"), Some("c"))).collect();
     let result = build_xianyu_export(&links, &options(XianyuTarget::ProductTemplate)).unwrap();
-    assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![300, 10]);
+    assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![120, 120, 70]);
     assert_eq!(result.files[1].file_name, "fixture-商品模板-2.csv");
     // 每个文件各自从第 2 行开始：用户打开哪个文件，就对着哪个文件的行号准备图片
     let first = result.files[0].content.lines().nth(1).unwrap();
     let last_of_first = result.files[0].content.lines().last().unwrap();
     let first_of_second = result.files[1].content.trim_start_matches('\u{feff}').lines().nth(1).unwrap().to_string();
-    assert!(first.contains("\"2/0.jpg;2/1.jpg\"") && last_of_first.contains("\"301/0.jpg;301/1.jpg\""), "{first} / {last_of_first}");
+    assert!(first.contains("\"2/0.jpg;2/1.jpg\"") && last_of_first.contains("\"121/0.jpg;121/1.jpg\""), "{first} / {last_of_first}");
     assert!(first_of_second.contains("\"2/0.jpg;2/1.jpg\""), "{first_of_second}");
     assert_contract(&result);
 }
@@ -230,6 +239,6 @@ fn a_hundred_thousand_links_stay_fast() {
     let result = build_xianyu_export(&links, &options(XianyuTarget::ProductTemplate)).unwrap();
     assert!(started.elapsed().as_secs() < 30, "导出十万条用了 {:?}", started.elapsed());
     assert_eq!(result.exported, n);
-    // 每个 CSV 最多 300 行
-    assert_eq!(result.files.len(), n.div_ceil(300));
+    // 每个商品 2 张图：每个 CSV 最多 240 张图，即 120 行
+    assert_eq!(result.files.len(), n.div_ceil(120));
 }

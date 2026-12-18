@@ -4,7 +4,7 @@
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
-use crate::http::mock::{MockResponse, MockServer};
+use crate::http::mock::{fault_matrix, MockResponse, MockServer};
 use crate::providers::baidu::{baidu_create_share, transfer_baidu_share, transfer_baidu_share_with};
 use crate::providers::PreShare;
 use crate::providers::quark::{quark_create_share, transfer_quark_share};
@@ -779,4 +779,113 @@ async fn baidu_pre_share_decides_which_files_are_shared() {
         .unwrap_err();
     assert_eq!("钩子失败", error.message);
     assert!(server.requests_to(BAIDU_PSET).is_empty());
+}
+
+// ———— 故障注入矩阵：每个网盘操作的每一步请求都注入各种故障 ————
+
+async fn xunlei_happy_server() -> MockServer {
+    let server = MockServer::start().await;
+    server
+        .on("GET", XUNLEI_SHARE, json!({ "share_status": "OK", "pass_code_token": "pct-1", "files": [{ "id": "src-a", "name": "a", "kind": "drive#file" }] }))
+        .on("POST", "https://api-pan.xunlei.com/drive/v1/share/restore", json!({ "restore_task_id": "rt-1" }))
+        .on(
+            "GET",
+            "https://api-pan.xunlei.com/drive/v1/tasks/rt-1",
+            json!({ "phase": "PHASE_TYPE_COMPLETE", "params": { "trace_file_ids": r#"{"src-a":"new-a"}"# } }),
+        )
+        .on("POST", XUNLEI_SHARE, json!({ "share_url": "https://pan.xunlei.com/s/NEW1", "pass_code": "srv9" }))
+        .on("GET", XUNLEI_FILES, json!({ "files": [{ "id": "a", "name": "一", "kind": "drive#folder" }] }));
+    server
+}
+
+async fn listing_server(provider: Provider) -> MockServer {
+    match provider {
+        Provider::Quark => {
+            let server = MockServer::start().await;
+            server.on("GET", QUARK_FILES, quark_ok(json!({ "list": [{ "fid": "d1", "file_name": "剧集", "dir": true }] })));
+            server
+        }
+        Provider::Baidu => {
+            let server = baidu_happy_server().await;
+            server.on("GET", BAIDU_LIST, json!({ "errno": 0, "list": [{ "fs_id": 1, "server_filename": "f", "isdir": 0, "path": "/d/f" }] }));
+            server
+        }
+        _ => xunlei_happy_server().await,
+    }
+}
+
+/// 百度建分享的提取码是随机的，比较时去掉。
+fn without_passcode(url: String) -> String {
+    url.split("?pwd=").next().unwrap_or_default().to_string()
+}
+
+macro_rules! op {
+    ($body:expr) => {
+        || async move { $body }
+    };
+}
+
+#[tokio::test]
+async fn every_drive_operation_survives_faults_at_every_step() {
+    use crate::providers::files::list_entries;
+    use crate::providers::xunlei::transfer_xunlei_share;
+    let mut problems = Vec::new();
+    problems.extend(fault_matrix("夸克转存", quark_happy_server, op!(transfer_quark_share("c=1", "https://pan.quark.cn/s/abc?pwd=1234", "0", "t").await.map(|r| format!("{} {:?}", r.share_url, r.saved_fids))), |_, _| false).await);
+    problems.extend(fault_matrix("百度转存", baidu_happy_server, op!(transfer_baidu_share("BDUSS=u1", "https://pan.baidu.com/s/1abcDEF?pwd=9x8y", "baidu:path:/d", "合集").await.map(|r| format!("{} {:?}", r.share_url, r.saved_fids))), |_, _| false).await);
+    problems.extend(fault_matrix("迅雷转存", xunlei_happy_server, op!(transfer_xunlei_share(&xunlei_credential(), "https://pan.xunlei.com/s/VOshare?pwd=ab12", "xunlei:parent_id:d", "t").await.map(|r| format!("{} {:?}", r.share_url, r.saved_fids))), |_, _| false).await);
+
+    problems.extend(fault_matrix("夸克检测分享", quark_happy_server, op!(inspect_share(Provider::Quark, "c=1", "https://pan.quark.cn/s/abc").await.map(|r| format!("{} {}", r.title, r.entries.len()))), |_, _| false).await);
+    problems.extend(fault_matrix("百度检测分享", baidu_happy_server, op!(inspect_share(Provider::Baidu, "BDUSS=u1", "https://pan.baidu.com/s/1abc?pwd=9x8y").await.map(|r| format!("{} {}", r.title, r.entries.len()))), |_, _| false).await);
+    problems.extend(fault_matrix("迅雷检测分享", xunlei_happy_server, op!(inspect_share(Provider::Xunlei, &xunlei_credential(), "https://pan.xunlei.com/s/VOabc").await.map(|r| format!("{} {}", r.title, r.entries.len()))), |_, _| false).await);
+
+    problems.extend(fault_matrix("夸克建分享", quark_happy_server_for_share, op!(create_share(Provider::Quark, "c=1", &["n1".to_string()], "t").await), |_, _| false).await);
+    problems.extend(fault_matrix("百度建分享", baidu_happy_server, op!(create_share(Provider::Baidu, "BDUSS=u1", &["901".to_string()], "t").await.map(without_passcode)), |_, _| false).await);
+    problems.extend(fault_matrix("迅雷建分享", xunlei_happy_server, op!(create_share(Provider::Xunlei, &xunlei_credential(), &["x1".to_string()], "t").await), |_, _| false).await);
+
+    problems.extend(fault_matrix("夸克列目录", || listing_server(Provider::Quark), op!(list_entries(Provider::Quark, "c=1", "").await.map(|r| r.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(","))), |_, _| false).await);
+    problems.extend(fault_matrix("百度列目录", || listing_server(Provider::Baidu), op!(list_entries(Provider::Baidu, "BDUSS=u1", "baidu:path:/d").await.map(|r| r.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(","))), |_, _| false).await);
+    problems.extend(fault_matrix("迅雷列目录", || listing_server(Provider::Xunlei), op!(list_entries(Provider::Xunlei, &xunlei_credential(), "").await.map(|r| r.iter().map(|e| e.id.clone()).collect::<Vec<_>>().join(","))), |_, _| false).await);
+
+    // 账号登录检测：不能把故障当成另一个账号。昵称接口失败时退回默认名是可接受的。
+    let accounts = |provider: Provider| async move {
+        let server = MockServer::start().await;
+        match provider {
+            Provider::Quark => {
+                server.on("GET", QUARK_FILES, quark_ok(json!({ "list": [] })));
+                server.on("GET", "https://drive-pc.quark.cn/1/clouddrive/member", quark_ok(json!({ "member_info": { "nickname": "小夸" } })));
+            }
+            _ => {
+                server.on("GET", "https://pan.baidu.com/api/quota", json!({ "errno": 0, "total": 10, "used": 1 }));
+                server.on("GET", BAIDU_BDSTOKEN, json!({ "errno": 0, "result": { "bdstoken": "bd", "username": "小百" } }));
+            }
+        }
+        server
+    };
+    for (name, provider) in [("夸克账号检测", Provider::Quark), ("百度账号检测", Provider::Baidu)] {
+        let op = move || async move {
+            crate::providers::provider_account_info(provider, "BDUSS=u1; __pus=1").await.map(|_| "已登录".to_string())
+        };
+        problems.extend(fault_matrix(name, || accounts(provider), op, |_, _| false).await);
+    }
+    assert!(problems.is_empty(), "发现 {} 处问题：\n{}", problems.len(), problems.join("\n"));
+}
+
+/// 夸克单独建分享：任务接口第一次就返回建分享任务的结果。
+async fn quark_happy_server_for_share() -> MockServer {
+    let server = quark_happy_server().await;
+    server.on("GET", QUARK_TASK, quark_ok(json!({ "status": 2, "share_id": "share-9" })));
+    server
+}
+
+#[tokio::test]
+async fn baidu_shares_that_are_really_empty_differ_from_broken_responses() {
+    // 列表字段存在但为空：分享确实没有文件（链接检测据此判“空分享”）。
+    let server = baidu_happy_server().await;
+    server.on("GET", BAIDU_WXLIST, json!({ "errno": 0, "data": { "shareid": 1, "share_uk": "2", "list": [] } }));
+    let empty = server.run(inspect_share(Provider::Baidu, "BDUSS=u1", "https://pan.baidu.com/s/1abc")).await.unwrap_err();
+    assert_eq!("百度分享中没有可转存文件", empty.message);
+    // 连列表字段都没有：响应异常，提示重试，不能当成空分享。
+    server.on("GET", BAIDU_WXLIST, json!({ "errno": 0, "data": {} }));
+    let broken = server.run(inspect_share(Provider::Baidu, "BDUSS=u1", "https://pan.baidu.com/s/1abc")).await.unwrap_err();
+    assert!(broken.message.contains("未返回文件列表"), "{}", broken.message);
 }

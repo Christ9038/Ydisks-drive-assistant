@@ -44,6 +44,10 @@ pub async fn inspect_share(
             if let Some(error) = xunlei_ended_share_error(&browse) {
                 return Err(error);
             }
+            // 没有 files 数组说明响应异常，不能当成“空分享”（链接检测会误报有效）。
+            if browse.get("files").and_then(serde_json::Value::as_array).is_none() {
+                return Err(backend_error("xunlei_share", -4, "迅雷分享接口未返回文件列表，请稍后重试"));
+            }
             xunlei_entries(&browse)
         }
         Provider::Unknown => return Err(backend_error("provider", -3, "不支持的网盘平台")),
