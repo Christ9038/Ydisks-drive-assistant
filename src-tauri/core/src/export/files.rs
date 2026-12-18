@@ -4,6 +4,7 @@
 //! `PRO_FS_ROOTS` 再调用。
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 use super::xianyu::ExportFile;
@@ -19,17 +20,27 @@ pub fn write_export_files(dir: &str, files: &[ExportFile]) -> Result<usize, Stri
     if !root.is_dir() {
         return Err("保存位置不是文件夹".to_string());
     }
+    let mut seen = std::collections::HashSet::new();
     for file in files {
         let name = file.file_name.as_str();
         if !valid_file_name(name) {
             return Err(format!("文件名无效：{name}"));
+        }
+        if !seen.insert(name) {
+            return Err(format!("同一批里有重名文件：{name}"));
         }
         if root.join(name).exists() {
             return Err(format!("文件夹里已有同名文件：{name}，请换一个文件夹"));
         }
     }
     for file in files {
-        fs::write(root.join(&file.file_name), file.content.as_bytes()).map_err(|e| format!("写入 {} 失败：{e}", file.file_name))?;
+        // create_new：目标已存在（含悬空符号链接）就失败，绝不覆盖、也不顺着链接写到文件夹外面。
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(&file.file_name))
+            .and_then(|mut out| out.write_all(file.content.as_bytes()))
+            .map_err(|e| format!("写入 {} 失败：{e}", file.file_name))?;
     }
     Ok(files.len())
 }
@@ -61,6 +72,25 @@ mod tests {
         assert!(again.contains("已有同名文件"));
         assert!(!out.join("c.csv").exists());
         assert_eq!(fs::read_to_string(out.join("a.csv")).unwrap(), "x");
+    }
+
+    #[test]
+    fn rejects_duplicate_names_in_one_batch() {
+        let out = temp_dir();
+        let err = write_export_files(out.to_str().unwrap(), &[file("a.csv", "1"), file("a.csv", "2")]).unwrap_err();
+        assert!(err.contains("重名"));
+        assert!(!out.join("a.csv").exists());
+    }
+
+    /// 目标位置是指向别处的悬空符号链接：不能顺着链接写到文件夹外面。
+    #[cfg(unix)]
+    #[test]
+    fn does_not_write_through_a_dangling_symlink() {
+        let out = temp_dir();
+        let elsewhere = temp_dir().join("escaped.csv");
+        std::os::unix::fs::symlink(&elsewhere, out.join("a.csv")).unwrap();
+        assert!(write_export_files(out.to_str().unwrap(), &[file("a.csv", "x")]).is_err());
+        assert!(!elsewhere.exists());
     }
 
     #[test]

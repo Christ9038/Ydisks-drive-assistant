@@ -49,8 +49,8 @@ pub struct ExportLink {
     pub passcode: Option<String>,
 }
 
-/// 一个商品最多使用多少张图片。
-pub const MAX_PICKS: usize = 20;
+/// 一个商品最多使用多少张图片（闲鱼助手每行最多 9 张）。
+pub const MAX_PICKS: usize = 9;
 
 /// 图片列在带图片列的两种表里都是第 7 列（从 0 数是 6）。
 const IMAGE_COLUMN: usize = 6;
@@ -60,7 +60,7 @@ fn number_of(name: &str) -> Option<u32> {
     (!name.is_empty() && name.len() <= 9 && name.bytes().all(|b| b.is_ascii_digit())).then(|| name.parse().ok()).flatten()
 }
 
-/// 解析“使用哪几张图”：`0`、`0,1,2`、`0-2`，分隔符可以是逗号、顿号、空格；留空表示用户还没选，返回空列表（不预填）。
+/// 解析“使用哪几张图”：`0`、`0,1,2`、`0-2`，分隔符可以是逗号、顿号、空格；留空表示用户还没设定，返回空列表（此时没有图片网址就不能导出）。
 pub fn parse_numbers(spec: &str) -> Result<Vec<u32>, String> {
     let bad = || format!("图片编号“{}”写法不对，请写成 0 或 0,1,2 或 0-2", spec.trim());
     let mut numbers: Vec<u32> = Vec::new();
@@ -117,10 +117,11 @@ pub struct XianyuExportOptions {
     /// 邮费模式，默认 `none`（无需邮寄）。
     #[serde(default)]
     pub postage_mode: Option<String>,
-    /// 商品图片地址；闲鱼助手要求必填。
+    /// 所有商品共用的图片网址；填了就写进每行，不再预填路径。
     #[serde(default)]
     pub image_url: Option<String>,
-    /// 使用图片文件夹时，每个商品用哪几张图：`0`、`0,1,2`、`0-2`；留空只用 `0`。
+    /// 没填图片网址时，每个商品几张图：`0`、`0,1,2`、`0-2`（编号从 0 起）；图片列据此预填 `行号/编号.jpg`。
+    /// 两者都没填时导出会报错：图片列不能是空的。
     #[serde(default)]
     pub image_numbers: Option<String>,
     /// 闲鱼助手里的发货模板 ID，写成 `T<id>`。
@@ -319,6 +320,9 @@ pub fn build_xianyu_export(
 
     // 卡密组没有图片列：残留的图片编号写法不影响它。
     let numbers = if target == XianyuTarget::CardBatch { Vec::new() } else { parse_numbers(trimmed(&options.image_numbers))? };
+    if target != XianyuTarget::CardBatch && image.is_empty() && numbers.is_empty() {
+        return Err("请设置每个商品几张图（表格里会按行号预填图片路径），或填写所有商品共用的图片网址".to_string());
+    }
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -386,9 +390,7 @@ pub fn build_xianyu_export(
         if price.is_empty() {
             warnings.push("未填写价格：价格列为空，导入前请补上。".to_string());
         }
-        if image.is_empty() && numbers.is_empty() {
-            warnings.push("图片列是空的：请填商品图片网址（所有商品共用一张图），或选择每个商品用几张图（表格里会按行号预填 2/0.jpg 这样的路径）。".to_string());
-        } else if image.is_empty() {
+        if image.is_empty() {
             warnings.push(format!(
                 "图片列已按“图片编号 {}”预填路径（如 2/0.jpg;2/1.jpg）：文件夹号就是商品在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行），每个 CSV 的行号都从 2 开始。请对着表格给每个商品建一个文件夹，图片文件名与表格里完全一致（包括扩展名，没有图片可参照时一律是 .jpg），打成 ZIP，导入时与 CSV 一起上传。",
                 trimmed(&options.image_numbers)
@@ -428,7 +430,7 @@ pub fn build_xianyu_export(
 
     let exported = rows.len();
     // 每个文件不超过行数上限；没填图片网址时，每个文件里的图片路径按该文件自己的行号预填。
-    let prefill = target != XianyuTarget::CardBatch && image.is_empty() && !numbers.is_empty();
+    let prefill = target != XianyuTarget::CardBatch && image.is_empty();
     let chunks: Vec<&[Vec<String>]> = rows.chunks(limit).collect();
     let multiple = chunks.len() > 1;
     let mut files = Vec::with_capacity(chunks.len());
@@ -461,7 +463,7 @@ mod tests {
     }
 
     fn opts(target: XianyuTarget) -> XianyuExportOptions {
-        XianyuExportOptions { target: Some(target), ..Default::default() }
+        XianyuExportOptions { target: Some(target), image_numbers: Some("0,1".into()), ..Default::default() }
     }
 
     #[test]
@@ -544,7 +546,7 @@ mod tests {
         let result = build_xianyu_export(&links, &options).unwrap();
         assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-批量铺货.csv");
         assert!(result.files[0].content.contains(
-            "\"acc-1\",\"资源\",\"\",\"\",\"99\",\"none\",\"\",\"否\",\"\",\"https://pan.xunlei.com/s/x\",\"\""
+            "\"acc-1\",\"资源\",\"\",\"\",\"99\",\"none\",\"2/0.jpg;2/1.jpg\",\"否\",\"\",\"https://pan.xunlei.com/s/x\",\"\""
         ));
         assert_eq!(result.warnings.len(), 3);
         assert!(result.warnings[0].contains("价格") && result.warnings[1].contains("图片") && result.warnings[2].contains("发货模板"));
@@ -655,10 +657,9 @@ mod tests {
         let links: Vec<ExportLink> = (0..3).map(|n| link(&format!("t{n}"), Provider::Quark, "https://a")).collect();
         let mut options = opts(XianyuTarget::ProductTemplate);
         options.price = Some("1".into());
-        // 用户没选张数：不替用户决定，图片列留空并提示
-        let blank = build_xianyu_export(&links, &options).unwrap();
-        assert!(!blank.files[0].content.contains(".jpg"));
-        assert!(blank.warnings.iter().any(|w| w.starts_with("图片列是空的")), "{:?}", blank.warnings);
+        // 张数和图片网址都没填：不替用户决定，直接提示
+        options.image_numbers = None;
+        assert!(build_xianyu_export(&links, &options).unwrap_err().contains("请设置每个商品几张图"));
         options.image_numbers = Some("0,1".into());
         let result = build_xianyu_export(&links, &options).unwrap();
         let rows: Vec<&str> = result.files[0].content.lines().skip(1).collect();
