@@ -5,12 +5,12 @@
 //! - 图片列的相对路径不能以 `/` 开头、不能含 `..`，且必须真的在用户上传的压缩包里；
 //! - 压缩包不超过 200 MiB / 500 个文件，每行最多 9 张图片，单张不超过 10 MiB。
 //!
-//! 导出时用户还没有图片、也没法预知商品顺序，所以图片列只按配置预填 `<行号>/<编号>.jpg`，不读也不打包任何图片。
+//! 商品的标题、价格、图片由用户在编辑器里填好；图片列写 `<行号>/<序号>.<扩展名>`，打包时按同样路径放进 ZIP。
 //! 最后一个测试会把一份固定的样例写到临时目录，`scripts/gate/xianyu-import.sh` 用它去真实导入一个一次性的闲鱼助手实例。
 
 use std::fs;
 
-use super::xianyu::{build_xianyu_export, ExportLink, XianyuExportOptions, XianyuExportResult, XianyuTarget};
+use super::xianyu::{build_product_csv, build_xianyu_export, EditedProduct, ExportLink, XianyuExportOptions, XianyuExportResult, XianyuTarget};
 use crate::types::Provider;
 
 fn link(title: &str, url: &str, code: Option<&str>) -> ExportLink {
@@ -25,27 +25,26 @@ fn link(title: &str, url: &str, code: Option<&str>) -> ExportLink {
 fn options(target: XianyuTarget) -> XianyuExportOptions {
     XianyuExportOptions {
         target: Some(target),
-        price: Some("9.9".into()),
-        stock: Some(5),
         delivery_template_id: Some("7".into()),
-        image_numbers: Some("0,1".into()),
         account_id: Some("acc-1".into()),
         file_stem: Some("fixture".into()),
         ..Default::default()
     }
 }
 
-/// 每个 CSV 引用的图片数不超过上限（照表打包后能整包导入）。
-fn assert_image_budget(result: &XianyuExportResult) {
-    for file in &result.files {
-        let images = file.content.matches(".jpg").count();
-        assert!(images <= super::xianyu::MAX_IMAGES_PER_FILE, "{}：{images} 张图片", file.file_name);
-    }
+fn product(title: &str, url: &str, code: Option<&str>) -> (EditedProduct, Vec<String>) {
+    let edited = EditedProduct {
+        link: link(title, url, code),
+        title: title.into(),
+        description: String::new(),
+        price: "9.9".into(),
+        stock: Some(5),
+    };
+    (edited, vec!["jpg".into(), "jpg".into()])
 }
 
-/// 每个 CSV 都要满足的约定：BOM、CRLF、表头不加引号；图片列的路径合法，且第 n 行（表头是第 1 行）的路径是 `n/<编号>.jpg`。
+/// 每个 CSV 都要满足的约定：BOM、CRLF、表头不加引号；图片列的路径合法，且第 n 行（表头是第 1 行）的路径是 `n/<序号>.jpg`。
 fn assert_contract(result: &XianyuExportResult) {
-    assert_image_budget(result);
     for file in &result.files {
         assert!(file.content.starts_with('\u{feff}'), "{}：缺少 BOM", file.file_name);
         assert!(file.content.ends_with("\r\n"), "{}：行尾不是 CRLF", file.file_name);
@@ -55,13 +54,9 @@ fn assert_contract(result: &XianyuExportResult) {
         let Some(image_col) = header.split(',').position(|c| c == "图片") else { continue };
         for (offset, line) in body.split("\r\n").skip(1).filter(|l| !l.is_empty()).enumerate() {
             let cell = line.split("\",\"").nth(image_col).unwrap().trim_matches('"');
-            if cell.is_empty() || cell.starts_with("http") {
-                continue;
-            }
-            // 多张图片用英文分号隔开；文件夹号就是这一行在本文件里的行号（表头是第 1 行）
             for path in cell.split(';') {
                 assert!(!path.starts_with('/') && !path.contains(".."), "{}：路径不合法 {path}", file.file_name);
-                let (folder, name) = path.split_once('/').expect("路径应是 行号/编号.jpg");
+                let (folder, name) = path.split_once('/').expect("路径应是 行号/序号.jpg");
                 assert_eq!(folder, (offset + 2).to_string(), "{}：{path} 的行号与所在行不一致", file.file_name);
                 assert!(name.strip_suffix(".jpg").is_some_and(|n| n.parse::<u32>().is_ok()), "{}：{path}", file.file_name);
             }
@@ -70,55 +65,9 @@ fn assert_contract(result: &XianyuExportResult) {
 }
 
 #[test]
-fn product_template_is_byte_exact_with_one_folder_per_product() {
-    let links = vec![
-        link("资源A", "https://pan.quark.cn/s/a", Some("x1")),
-        link("资源B", "https://pan.quark.cn/s/b", None),
-        link("资源C", "https://pan.quark.cn/s/c", Some("x3")),
-    ];
-    let result = build_xianyu_export(&links, &options(XianyuTarget::ProductTemplate)).unwrap();
-    assert_eq!(result.files.len(), 1);
-    // 用户选了每个商品两张图（0,1）；文件夹号就是商品在 CSV 里的行号（表头是第 1 行，第一个商品是第 2 行）
-    let expected = "\u{feff}模板名称,标题,描述,价格,库存,邮费模式,图片,付款发货启用,付款发货内容,变量.link,变量.code\r\n\
-\"资源A\",\"资源A\",\"\",\"9.9\",\"5\",\"none\",\"2/0.jpg;2/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/a\",\"x1\"\r\n\
-\"资源B\",\"资源B\",\"\",\"9.9\",\"5\",\"none\",\"3/0.jpg;3/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/b\",\"\"\r\n\
-\"资源C\",\"资源C\",\"\",\"9.9\",\"5\",\"none\",\"4/0.jpg;4/1.jpg\",\"是\",\"T7\",\"https://pan.quark.cn/s/c\",\"x3\"\r\n";
-    assert_eq!(result.files[0].content, expected);
-    assert_eq!(result.files[0].file_name, "fixture-商品模板.csv");
-    // 提示里写明规则：行号文件夹、图片文件名要与表格一致
-    assert!(result.warnings.iter().any(|w| w.starts_with("图片列已按每个商品 2 张图预填路径") && w.contains("2/0.jpg;2/1.jpg") && w.contains("压缩成 ZIP")), "{:?}", result.warnings);
-    assert_contract(&result);
-}
-
-#[test]
-fn image_numbers_choose_which_images_each_product_gets() {
-    let links = vec![link("甲", "https://x/1", None)];
-    let mut opts = options(XianyuTarget::ProductTemplate);
-    for (spec, cell) in [("0", "2/0.jpg"), ("0-2", "2/0.jpg;2/1.jpg;2/2.jpg"), ("0，3、5", "2/0.jpg;2/3.jpg;2/5.jpg"), ("1,2", "2/1.jpg;2/2.jpg")] {
-        opts.image_numbers = Some(spec.into());
-        let result = build_xianyu_export(&links, &opts).unwrap();
-        assert!(result.files[0].content.contains(&format!("\"{cell}\"")), "{spec}：{}", result.files[0].content);
-        assert_contract(&result);
-    }
-    // 编号写错：整个导出失败并说明写法
-    opts.image_numbers = Some("甲".into());
-    assert!(build_xianyu_export(&links, &opts).unwrap_err().contains("写法不对"));
-}
-
-#[test]
-fn listing_uses_account_column_and_the_same_image_paths() {
-    let result = build_xianyu_export(&[link("a", "https://x/a", Some("c"))], &options(XianyuTarget::Listing)).unwrap();
-    let content = &result.files[0].content;
-    assert!(content.starts_with("\u{feff}账号ID,标题,描述,价格,库存,邮费模式,图片,"));
-    assert!(content.contains("\"acc-1\",\"a\",\"\",\"9.9\",\"5\",\"none\",\"2/0.jpg;2/1.jpg\""));
-    assert!(result.files[0].file_name.ends_with("批量铺货.csv"));
-    assert_contract(&result);
-}
-
-#[test]
 fn awkward_titles_stay_safe_and_image_paths_follow_the_row_not_the_title() {
-    let links = vec![link("a/b", "https://x/1", None), link("=cmd", "https://x/2", None), link("换行\n标题", "https://x/3", None)];
-    let result = build_xianyu_export(&links, &options(XianyuTarget::ProductTemplate)).unwrap();
+    let products = vec![product("a/b", "https://x/1", None), product("=cmd", "https://x/2", None), product("换行\n标题", "https://x/3", None)];
+    let result = build_product_csv(&products, &options(XianyuTarget::ProductTemplate)).unwrap();
     let content = &result.files[0].content;
     // 公式注入：以 = 开头的单元格加 ' 前缀；图片列仍是安全的相对路径，与标题里的字符无关
     assert!(content.contains("\"'=cmd\""));
@@ -128,38 +77,13 @@ fn awkward_titles_stay_safe_and_image_paths_follow_the_row_not_the_title() {
 }
 
 #[test]
-fn large_exports_split_into_files_that_each_restart_at_line_two() {
-    let links: Vec<_> = (0..310).map(|n| link(&format!("t{n}"), &format!("https://x/{n}"), Some("c"))).collect();
-    let result = build_xianyu_export(&links, &options(XianyuTarget::ProductTemplate)).unwrap();
-    assert_eq!(result.files.iter().map(|f| f.rows).collect::<Vec<_>>(), vec![120, 120, 70]);
-    assert_eq!(result.files[1].file_name, "fixture-商品模板-2.csv");
-    // 每个文件各自从第 2 行开始：用户打开哪个文件，就对着哪个文件的行号准备图片
-    let first = result.files[0].content.lines().nth(1).unwrap();
-    let last_of_first = result.files[0].content.lines().last().unwrap();
-    let first_of_second = result.files[1].content.trim_start_matches('\u{feff}').lines().nth(1).unwrap().to_string();
-    assert!(first.contains("\"2/0.jpg;2/1.jpg\"") && last_of_first.contains("\"121/0.jpg;121/1.jpg\""), "{first} / {last_of_first}");
-    assert!(first_of_second.contains("\"2/0.jpg;2/1.jpg\""), "{first_of_second}");
-    assert_contract(&result);
-}
-
-#[test]
-fn public_image_url_replaces_the_prefilled_paths() {
-    let mut opts = options(XianyuTarget::ProductTemplate);
-    opts.image_url = Some("https://img.example/default.jpg".into());
-    let result = build_xianyu_export(&[link("a", "https://x/a", None), link("b", "https://x/b", None)], &opts).unwrap();
-    let content = &result.files[0].content;
-    assert_eq!(content.matches("\"https://img.example/default.jpg\"").count(), 2);
-    assert!(!content.contains("/0.jpg") && result.warnings.iter().all(|w| !w.starts_with("图片列已按")), "{:?}", result.warnings);
-    assert_contract(&result);
-}
-
-#[test]
-fn card_batch_has_no_image_column_and_ignores_image_numbers() {
-    let mut opts = options(XianyuTarget::CardBatch);
-    opts.image_numbers = Some("甲".into());
-    let result = build_xianyu_export(&[link("a", "https://x/a", Some("c"))], &opts).unwrap();
-    assert!(!result.files[0].content.contains(".jpg") && result.warnings.iter().all(|w| !w.contains("图片")));
-    assert_contract(&result);
+fn listing_and_card_batch_keep_the_csv_contract() {
+    let listing = build_product_csv(&[product("a", "https://x/a", Some("c"))], &options(XianyuTarget::Listing)).unwrap();
+    assert!(listing.files[0].content.starts_with("\u{feff}账号ID,标题,描述,价格,库存,邮费模式,图片,"));
+    assert_contract(&listing);
+    let card = build_xianyu_export(&[link("a", "https://x/a", Some("c"))], &options(XianyuTarget::CardBatch)).unwrap();
+    assert!(!card.files[0].content.contains(".jpg"));
+    assert_contract(&card);
 }
 
 /// 固定样例：`scripts/gate/xianyu-import.sh` 把它导入真实的闲鱼助手实例。
@@ -169,18 +93,18 @@ fn write_import_fixture_for_the_helper_gate() {
     let out = std::env::temp_dir().join("ydisks-xianyu-fixture");
     let _ = fs::remove_dir_all(&out);
     let pics = out.join("pics");
-    let links = vec![
-        link("Python 入门课", "https://pan.quark.cn/s/aaa", Some("ab12")),
-        link("设计素材合集", "https://pan.quark.cn/s/bbb", Some("cd34")),
-        link("没有图的资源", "https://pan.quark.cn/s/ccc", Some("ef56")),
+    let products = vec![
+        product("Python 入门课", "https://pan.quark.cn/s/aaa", Some("ab12")),
+        product("设计素材合集", "https://pan.quark.cn/s/bbb", Some("cd34")),
+        product("没有图的资源", "https://pan.quark.cn/s/ccc", Some("ef56")),
     ];
     let mut opts = options(XianyuTarget::ProductTemplate);
     opts.delivery_template_id = None;
-    let result = build_xianyu_export(&links, &opts).unwrap();
+    let result = build_product_csv(&products, &opts).unwrap();
     assert_contract(&result);
     fs::create_dir_all(&out).unwrap();
     fs::write(out.join("template.csv"), result.files[0].content.as_bytes()).unwrap();
-    // 按 CSV 里预填的路径把图片放好：用户导出后就是这样对着表格准备
+    // 图片按 CSV 里的路径放好（与打包导出写进 ZIP 的路径一致）
     for (path, rgb) in [("2/0.jpg", [200u8, 30, 30]), ("2/1.jpg", [200, 200, 30]), ("3/0.jpg", [30, 30, 200]), ("3/1.jpg", [30, 200, 30])] {
         assert!(result.files[0].content.contains(path), "{path}");
         let file = pics.join(path);
@@ -230,15 +154,14 @@ fn tiny_png(rgb: [u8; 3]) -> Vec<u8> {
     png
 }
 
-/// 十万条链接也要在可接受的时间内完成。
+/// 卡密组一次导出十万条也要在可接受的时间内完成。
 #[test]
 fn a_hundred_thousand_links_stay_fast() {
     let n = 100_000;
     let links: Vec<_> = (0..n).map(|i| link(&format!("资源 {i}"), &format!("https://x/{i}"), Some("c"))).collect();
     let started = std::time::Instant::now();
-    let result = build_xianyu_export(&links, &options(XianyuTarget::ProductTemplate)).unwrap();
+    let result = build_xianyu_export(&links, &options(XianyuTarget::CardBatch)).unwrap();
     assert!(started.elapsed().as_secs() < 30, "导出十万条用了 {:?}", started.elapsed());
     assert_eq!(result.exported, n);
-    // 每个商品 2 张图：每个 CSV 最多 240 张图，即 120 行
-    assert_eq!(result.files.len(), n.div_ceil(120));
+    assert_eq!(result.files.len(), n.div_ceil(200));
 }
