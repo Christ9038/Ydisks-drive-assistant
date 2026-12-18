@@ -180,6 +180,12 @@ pub fn render_content(template: &str, title: &str, url: &str, code: &str, provid
     lines.join("\n").trim().to_string()
 }
 
+/// 一个资源付款后发给买家的内容：按文案（留空用默认文案）填入标题、链接和提取码。
+pub fn delivery_content(template: Option<&str>, title: &str, link: &ExportLink) -> String {
+    let template = template.filter(|text| !text.trim().is_empty()).unwrap_or(DEFAULT_CONTENT_TEMPLATE);
+    render_content(template, title.trim(), link.share_url.trim(), &extract_code(link), provider_label(link.provider))
+}
+
 /// CSV 单元格：双引号包裹；以 `= + - @` 开头的内容前加 `'`，避免 Excel 当公式执行。
 fn csv_cell(value: &str) -> String {
     let safe = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
@@ -573,6 +579,9 @@ mod tests {
             let error = build_product_csv(&[good.clone(), bad], &options).unwrap_err();
             assert!(error.contains("第 2 个商品") && error.contains(expected), "{error}");
         }
+        let link = product("甲", "https://pan.quark.cn/s/q1?pwd=ab12").0.link;
+        assert_eq!(delivery_content(None, " 甲 ", &link), "甲\n链接：https://pan.quark.cn/s/q1?pwd=ab12\n提取码：ab12");
+        assert_eq!(delivery_content(Some("{provider} {url}"), "甲", &link), format!("夸克网盘 {}", link.share_url));
         // 标题、介绍以外的单元格仍用 `'` 防公式
         let mut none_left = product("甲", "https://pan.quark.cn/s/q1").0;
         none_left.stock = Some(0);
