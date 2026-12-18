@@ -146,48 +146,13 @@ pub async fn save_text_file_command(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// 选择图片文件夹（系统对话框），取消时返回 `None`。用于导出到闲鱼助手时按标题匹配商品图片。
-#[tauri::command]
-pub async fn pick_image_folder_command(app: AppHandle) -> Result<Option<String>, BackendClientError> {
-    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
-        .await
-        .map_err(|e| backend_error("dialog", -2, format!("选择文件夹对话框异常：{e}")))?;
-    Ok(picked.and_then(|path| path.into_path().ok()).map(|path| path.to_string_lossy().into_owned()))
-}
-
-/// 导出到闲鱼助手并按标题匹配本机图片文件夹里的同名图片（读本机文件，所以不放进可移植注册表）。
-#[tauri::command]
-pub async fn build_xianyu_export_images_command(
-    links: Vec<crate::export::xianyu::ExportLink>,
-    options: crate::export::xianyu::XianyuExportOptions,
-    image_dir: String,
-) -> Result<crate::export::xianyu::XianyuExportResult, BackendClientError> {
-    tauri::async_runtime::spawn_blocking(move || crate::export::images::build_export_from_dir(&links, &options, &image_dir))
-        .await
-        .map_err(|e| backend_error("export", -2, format!("导出任务异常：{e}")))?
-        .map_err(|message| backend_error("export", -400, message))
-}
-
-/// 把导出结果里的一个图片压缩包读出来（base64），文件名由核心在图片文件夹里重新解析。
-#[tauri::command]
-pub async fn read_export_archive_command(
-    image_dir: String,
-    entries: Vec<crate::export::images::ArchiveEntry>,
-) -> Result<String, BackendClientError> {
-    tauri::async_runtime::spawn_blocking(move || crate::export::images::build_archive_base64(&image_dir, &entries))
-        .await
-        .map_err(|e| backend_error("export", -2, format!("打包任务异常：{e}")))?
-        .map_err(|message| backend_error("export", -400, message))
-}
-
-/// 把一批导出文件（CSV 与图片压缩包）一次写进所选文件夹：文件多时只需选一次位置。
+/// 把一批导出文件（CSV）一次写进所选文件夹：文件多时只需选一次位置。
 #[tauri::command]
 pub async fn save_export_files_command(
     dir: String,
     files: Vec<crate::export::xianyu::ExportFile>,
-    image_dir: String,
 ) -> Result<usize, BackendClientError> {
-    tauri::async_runtime::spawn_blocking(move || crate::export::images::write_export_files(&dir, &files, &image_dir))
+    tauri::async_runtime::spawn_blocking(move || crate::export::files::write_export_files(&dir, &files))
         .await
         .map_err(|e| backend_error("export", -2, format!("保存任务异常：{e}")))?
         .map_err(|message| backend_error("export", -400, message))
@@ -270,9 +235,6 @@ mod tests {
             "capture_provider_login_command",
             "save_text_file_command",
             "save_binary_file_command",
-            "pick_image_folder_command",
-            "build_xianyu_export_images_command",
-            "read_export_archive_command",
             "save_export_files_command",
             "open_log_dir_command",
         ] {

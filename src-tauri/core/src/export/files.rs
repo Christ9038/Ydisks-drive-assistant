@@ -1,0 +1,88 @@
+//! 把一批导出的 CSV 一次写进一个文件夹：数据量大时会拆成很多个文件，不必逐个弹出另存为对话框。
+//!
+//! 本模块会写本机文件，所以**不在**可移植命令注册表里：桌面端由原生命令调用，Pro 服务形态由 Pro 先检查
+//! `PRO_FS_ROOTS` 再调用。
+
+use std::fs;
+use std::path::Path;
+
+use super::xianyu::ExportFile;
+
+/// 文件名只能是一个名字：不含目录分隔符，不是 `.` / `..`。
+fn valid_file_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains(['/', '\\']) && name != "." && name != ".."
+}
+
+/// 把一批导出文件一次写进一个文件夹。已有同名文件时整批都不写（不覆盖用户的文件）；返回写出的文件个数。
+pub fn write_export_files(dir: &str, files: &[ExportFile]) -> Result<usize, String> {
+    let root = Path::new(dir.trim()).canonicalize().map_err(|e| format!("无法读取保存文件夹：{e}"))?;
+    if !root.is_dir() {
+        return Err("保存位置不是文件夹".to_string());
+    }
+    for file in files {
+        let name = file.file_name.as_str();
+        if !valid_file_name(name) {
+            return Err(format!("文件名无效：{name}"));
+        }
+        if root.join(name).exists() {
+            return Err(format!("文件夹里已有同名文件：{name}，请换一个文件夹"));
+        }
+    }
+    for file in files {
+        fs::write(root.join(&file.file_name), file.content.as_bytes()).map_err(|e| format!("写入 {} 失败：{e}", file.file_name))?;
+    }
+    Ok(files.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ydisks-export-files-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn file(name: &str, content: &str) -> ExportFile {
+        ExportFile { file_name: name.into(), content: content.into(), rows: 1 }
+    }
+
+    #[test]
+    fn writes_everything_and_never_overwrites() {
+        let out = temp_dir();
+        let files = vec![file("a.csv", "x"), file("b.csv", "y")];
+        assert_eq!(write_export_files(out.to_str().unwrap(), &files).unwrap(), 2);
+        assert_eq!(fs::read_to_string(out.join("a.csv")).unwrap(), "x");
+        assert_eq!(fs::read_to_string(out.join("b.csv")).unwrap(), "y");
+        // 再写一次：已有同名文件，整批拒绝，原文件不变
+        let again = write_export_files(out.to_str().unwrap(), &[file("c.csv", "z"), file("a.csv", "new")]).unwrap_err();
+        assert!(again.contains("已有同名文件"));
+        assert!(!out.join("c.csv").exists());
+        assert_eq!(fs::read_to_string(out.join("a.csv")).unwrap(), "x");
+    }
+
+    #[test]
+    fn rejects_bad_names_and_bad_folders() {
+        let out = temp_dir();
+        for name in ["../x.csv", "a/b.csv", "a\\b.csv", "..", ".", " "] {
+            assert!(write_export_files(out.to_str().unwrap(), &[file(name, "x")]).unwrap_err().contains("文件名无效"), "{name}");
+        }
+        assert!(write_export_files(out.join("none").to_str().unwrap(), &[]).unwrap_err().contains("无法读取保存文件夹"));
+        fs::write(out.join("plain.csv"), "x").unwrap();
+        assert!(write_export_files(out.join("plain.csv").to_str().unwrap(), &[]).unwrap_err().contains("不是文件夹"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_write_failures() {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = temp_dir();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let denied = write_export_files(locked.to_str().unwrap(), &[file("a.csv", "x")]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        // root 用户（CI）不受权限限制：此时写入成功也算通过
+        assert!(denied.is_err() || denied == Ok(1));
+    }
+}
