@@ -202,7 +202,8 @@ fn csv_text(header: &[&str], rows: &[Vec<String>]) -> String {
 }
 
 /// 商品的标题与介绍是用户要原样发布的文字。以公式字符开头时加的是空格而不是 `'`：
-/// 表格软件同样当作文本，闲鱼助手读单元格时会去掉首尾空格，发布内容不会多出字符。
+/// 闲鱼助手读单元格时会去掉首尾空格，发布内容不会多出字符。表格软件一般也当作文本，
+/// 但开启了“修剪空格”的导入方式不受这层保护（已接受：此表是给闲鱼助手导入用的）。
 fn published_text(value: String) -> String {
     if value.starts_with(['=', '+', '-', '@']) {
         format!(" {value}")
@@ -352,6 +353,9 @@ pub fn check_product(position: usize, product: &EditedProduct, images: usize) ->
     }
     if !valid_price(product.price.trim()) {
         return fail("价格要填大于 0 的数字，最多两位小数");
+    }
+    if product.stock == Some(0) {
+        return fail("库存要大于 0");
     }
     if images == 0 {
         return fail("还没有添加图片");
@@ -570,6 +574,9 @@ mod tests {
             assert!(error.contains("第 2 个商品") && error.contains(expected), "{error}");
         }
         // 标题、介绍以外的单元格仍用 `'` 防公式
+        let mut none_left = product("甲", "https://pan.quark.cn/s/q1").0;
+        none_left.stock = Some(0);
+        assert!(check_product(3, &none_left, 1).unwrap_err().contains("库存"));
         assert_eq!(csv_cell("=1+1"), "\"'=1+1\"");
         assert!(valid_price("1") && valid_price("0.01") && !valid_price("1.") && !valid_price(".5"));
     }
