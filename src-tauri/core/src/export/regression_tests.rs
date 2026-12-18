@@ -70,7 +70,7 @@ fn awkward_titles_stay_safe_and_image_paths_follow_the_row_not_the_title() {
     let result = build_product_csv(&products, &options(XianyuTarget::ProductTemplate)).unwrap();
     let content = &result.files[0].content;
     // 公式注入：以 = 开头的单元格加 ' 前缀；图片列仍是安全的相对路径，与标题里的字符无关
-    assert!(content.contains("\"'=cmd\""));
+    assert!(content.contains("\" =cmd\""));
     assert!(content.contains("\"2/0.jpg;2/1.jpg\"") && content.contains("\"3/0.jpg;3/1.jpg\"") && content.contains("\"4/0.jpg;4/1.jpg\""));
     // 含换行的标题留在引号里，不会拆成两行数据（它所在的行仍是第 4 行）
     assert!(content.contains("\"换行\n标题\""));
@@ -98,6 +98,9 @@ fn write_import_fixture_for_the_helper_gate() {
         product("设计素材合集", "https://pan.quark.cn/s/bbb", Some("cd34")),
         product("没有图的资源", "https://pan.quark.cn/s/ccc", Some("ef56")),
     ];
+    let mut products = products;
+    // 以公式字符开头的介绍：脚本核对导入后与原文一致
+    products[0].0.description = "- 自动发货\n- 永久有效".into();
     let mut opts = options(XianyuTarget::ProductTemplate);
     opts.delivery_template_id = None;
     let result = build_product_csv(&products, &opts).unwrap();

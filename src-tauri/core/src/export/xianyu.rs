@@ -201,6 +201,16 @@ fn csv_text(header: &[&str], rows: &[Vec<String>]) -> String {
     format!("\u{feff}{}\r\n", lines.join("\r\n"))
 }
 
+/// 商品的标题与介绍是用户要原样发布的文字。以公式字符开头时加的是空格而不是 `'`：
+/// 表格软件同样当作文本，闲鱼助手读单元格时会去掉首尾空格，发布内容不会多出字符。
+fn published_text(value: String) -> String {
+    if value.starts_with(['=', '+', '-', '@']) {
+        format!(" {value}")
+    } else {
+        value
+    }
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
@@ -352,6 +362,17 @@ pub fn check_product(position: usize, product: &EditedProduct, images: usize) ->
     Ok(())
 }
 
+/// 商品导出要提醒用户的事，按整批商品统计（分成多个表格时也只说一次）。
+pub fn product_warnings<'a>(products: impl Iterator<Item = &'a EditedProduct>, options: &XianyuExportOptions) -> Vec<String> {
+    if normalize_template_id(trimmed(&options.delivery_template_id)).is_empty() {
+        return vec!["未填写发货模板 ID：已关闭「付款发货」，导入后需在对方系统里设置发货。".to_string()];
+    }
+    match products.filter(|product| extract_code(&product.link).is_empty()).count() {
+        0 => Vec::new(),
+        count => vec![format!("{count} 条没有提取码：若发货模板引用了 {{{{custom.code}}}}，这些行导入时会提示缺少变量。")],
+    }
+}
+
 /// 一个商品类 CSV 最多几行；卡密组没有商品表，返回错误。
 pub fn product_row_limit(options: &XianyuExportOptions) -> Result<usize, String> {
     match options.target {
@@ -381,20 +402,16 @@ pub fn build_product_csv(
     let account_id = trimmed(&options.account_id);
     let enabled = if template_id.is_empty() { "否" } else { "是" };
     let mut rows = Vec::with_capacity(products.len());
-    let mut without_code = 0usize;
     for (row, (product, extensions)) in products.iter().enumerate() {
         check_product(row + 1, product, extensions.len())?;
         let title = product.title.trim();
         let code = extract_code(&product.link);
-        if code.is_empty() {
-            without_code += 1;
-        }
         let images = extensions.iter().enumerate().map(|(i, ext)| image_path(row, i, ext)).collect::<Vec<_>>().join(";");
-        let first = if listing { account_id.to_string() } else { truncate_chars(title, TEMPLATE_NAME_MAX_CHARS) };
+        let first = if listing { account_id.to_string() } else { published_text(truncate_chars(title, TEMPLATE_NAME_MAX_CHARS)) };
         rows.push(vec![
             first,
-            truncate_chars(title, TITLE_MAX_CHARS),
-            product.description.replace("\r\n", "\n").trim().to_string(),
+            published_text(truncate_chars(title, TITLE_MAX_CHARS)),
+            published_text(product.description.replace("\r\n", "\n").trim().to_string()),
             product.price.trim().to_string(),
             product.stock.unwrap_or(99).to_string(),
             postage.to_string(),
@@ -405,12 +422,7 @@ pub fn build_product_csv(
             code,
         ]);
     }
-    let mut warnings = Vec::new();
-    if template_id.is_empty() {
-        warnings.push("未填写发货模板 ID：已关闭「付款发货」，导入后需在对方系统里设置发货。".to_string());
-    } else if without_code > 0 {
-        warnings.push(format!("{without_code} 条没有提取码：若发货模板引用了 {{{{custom.code}}}}，这些行导入时会提示缺少变量。"));
-    }
+    let warnings = product_warnings(products.iter().map(|(product, _)| product), options);
     let (first, label) = if listing { ("账号ID", "批量铺货") } else { ("模板名称", "商品模板") };
     let header = [first, "标题", "描述", "价格", "库存", "邮费模式", "图片", "付款发货启用", "付款发货内容", "变量.link", "变量.code"];
     let file = ExportFile {
@@ -507,11 +519,13 @@ mod tests {
         first.0.link.passcode = Some(" ab12 ".to_string());
         first.0.description = "第一行\r\n第二行\n".to_string();
         first.0.stock = Some(5);
-        let products = vec![first, product("=SUM(1)", "https://pan.quark.cn/s/q2")];
+        let mut second = product("=SUM(1)", "https://pan.quark.cn/s/q2");
+        second.0.description = "- 自动发货".to_string();
+        let products = vec![first, second];
         let result = build_product_csv(&products, &options).unwrap();
         let expected = "\u{feff}模板名称,标题,描述,价格,库存,邮费模式,图片,付款发货启用,付款发货内容,变量.link,变量.code\r\n\
             \"夸克\"\"精选\"\"\",\"夸克\"\"精选\"\"\",\"第一行\n第二行\",\"9.90\",\"5\",\"free\",\"2/0.jpg;2/1.png\",\"是\",\"T7\",\"https://pan.quark.cn/s/q1\",\"ab12\"\r\n\
-            \"'=SUM(1)\",\"'=SUM(1)\",\"\",\"9.90\",\"99\",\"free\",\"3/0.jpg;3/1.png\",\"是\",\"T7\",\"https://pan.quark.cn/s/q2\",\"\"\r\n";
+            \" =SUM(1)\",\" =SUM(1)\",\" - 自动发货\",\"9.90\",\"99\",\"free\",\"3/0.jpg;3/1.png\",\"是\",\"T7\",\"https://pan.quark.cn/s/q2\",\"\"\r\n";
         assert_eq!(result.files[0].content, expected);
         assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-商品模板.csv");
         assert_eq!((result.exported, result.files[0].rows), (2, 2));
@@ -555,6 +569,8 @@ mod tests {
             let error = build_product_csv(&[good.clone(), bad], &options).unwrap_err();
             assert!(error.contains("第 2 个商品") && error.contains(expected), "{error}");
         }
+        // 标题、介绍以外的单元格仍用 `'` 防公式
+        assert_eq!(csv_cell("=1+1"), "\"'=1+1\"");
         assert!(valid_price("1") && valid_price("0.01") && !valid_price("1.") && !valid_price(".5"));
     }
 
