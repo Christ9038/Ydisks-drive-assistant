@@ -1,7 +1,7 @@
 //! 导出为虚拟商品管理系统（Ydisks 闲鱼助手）可直接导入的 CSV 文件。
 //!
-//! 全部是纯函数：不访问网络与数据库，Lite 与 Pro 的界面共用。格式依据闲鱼助手的三个导入入口：
-//! 卡密组批量创建、资源库商品模板导入、批量铺货。写法与闲鱼助手自带的模板一致：
+//! 全部是纯函数：不访问网络与数据库，Lite 与 Pro 的界面共用。格式依据闲鱼助手的两个导入入口：
+//! 卡密组批量创建、资源库商品模板导入。写法与闲鱼助手自带的模板一致：
 //! UTF-8 + BOM、数据单元格加双引号（表头不加）、`""` 转义、`\r\n` 换行。
 
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,6 @@ use crate::types::Provider;
 pub const CARD_BATCH_MAX_ROWS: usize = 200;
 /// 商品模板导入每个文件最多的行数（闲鱼助手 `MaxImportRows`）。
 pub const PRODUCT_TEMPLATE_MAX_ROWS: usize = 300;
-/// 批量铺货每个文件最多的行数（闲鱼助手 `maxPublishBatchRows`）。
-pub const LISTING_MAX_ROWS: usize = 50;
 /// 模板名称最长字数、商品标题最长字数（闲鱼助手 `library/templates.go`）。
 const TEMPLATE_NAME_MAX_CHARS: usize = 100;
 const TITLE_MAX_CHARS: usize = 255;
@@ -22,7 +20,7 @@ const TITLE_MAX_CHARS: usize = 255;
 /// 默认的发货文案模板。
 pub const DEFAULT_CONTENT_TEMPLATE: &str = "{title}\n链接：{url}\n提取码：{code}";
 
-/// 导出目标，对应闲鱼助手的三个导入入口。
+/// 导出目标，对应闲鱼助手的两个导入入口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum XianyuTarget {
@@ -30,8 +28,6 @@ pub enum XianyuTarget {
     CardBatch,
     /// 资源库 → 商品模板导入。
     ProductTemplate,
-    /// 商品 → 批量铺货。
-    Listing,
 }
 
 /// 待导出的一条资源。
@@ -73,9 +69,6 @@ pub struct XianyuExportOptions {
     /// 闲鱼助手里的发货模板 ID，写成 `T<id>`。
     #[serde(default)]
     pub delivery_template_id: Option<String>,
-    /// 闲鱼账号 ID（仅批量铺货使用，可留空由导入时选择）。
-    #[serde(default)]
-    pub account_id: Option<String>,
     /// 文件名前缀，默认 `Ydisks-虚拟商品`。
     #[serde(default)]
     pub file_stem: Option<String>,
@@ -255,7 +248,7 @@ fn trimmed(option: &Option<String>) -> &str {
 
 /// 生成卡密组批量创建文件（每个资源一个文本型卡密组），超过行数上限时拆成多个。
 ///
-/// 商品类目标（资源库模板、批量铺货）需要逐个编辑标题、价格、图片，走 [`build_product_csv`]。
+/// 商品类目标（资源库模板）需要逐个编辑标题、价格、图片，走 [`build_product_csv`]。
 /// 返回 `Err` 仅当选项本身无效；单条资源的问题记入 `skipped`。
 pub fn build_xianyu_export(
     links: &[ExportLink],
@@ -387,7 +380,6 @@ pub fn product_warnings<'a>(products: impl Iterator<Item = &'a EditedProduct>, o
 pub fn product_row_limit(options: &XianyuExportOptions) -> Result<usize, String> {
     match options.target {
         Some(XianyuTarget::ProductTemplate) => Ok(PRODUCT_TEMPLATE_MAX_ROWS),
-        Some(XianyuTarget::Listing) => Ok(LISTING_MAX_ROWS),
         Some(XianyuTarget::CardBatch) => Err("卡密组没有商品表".to_string()),
         None => Err("请选择导出目标".to_string()),
     }
@@ -406,10 +398,8 @@ pub fn build_product_csv(
     if products.len() > limit {
         return Err(format!("一个表格最多 {limit} 个商品"));
     }
-    let listing = options.target == Some(XianyuTarget::Listing);
     let postage = Some(trimmed(&options.postage_mode)).filter(|mode| !mode.is_empty()).unwrap_or("none");
     let template_id = normalize_template_id(trimmed(&options.delivery_template_id));
-    let account_id = trimmed(&options.account_id);
     let enabled = if template_id.is_empty() { "否" } else { "是" };
     let mut rows = Vec::with_capacity(products.len());
     for (row, (product, extensions)) in products.iter().enumerate() {
@@ -417,9 +407,8 @@ pub fn build_product_csv(
         let title = product.title.trim();
         let code = extract_code(&product.link);
         let images = extensions.iter().enumerate().map(|(i, ext)| image_path(row, i, ext)).collect::<Vec<_>>().join(";");
-        let first = if listing { account_id.to_string() } else { published_text(truncate_chars(title, TEMPLATE_NAME_MAX_CHARS)) };
         rows.push(vec![
-            first,
+            published_text(truncate_chars(title, TEMPLATE_NAME_MAX_CHARS)),
             published_text(truncate_chars(title, TITLE_MAX_CHARS)),
             published_text(product.description.replace("\r\n", "\n").trim().to_string()),
             product.price.trim().to_string(),
@@ -433,10 +422,9 @@ pub fn build_product_csv(
         ]);
     }
     let warnings = product_warnings(products.iter().map(|(product, _)| product), options);
-    let (first, label) = if listing { ("账号ID", "批量铺货") } else { ("模板名称", "商品模板") };
-    let header = [first, "标题", "描述", "价格", "库存", "邮费模式", "图片", "付款发货启用", "付款发货内容", "变量.link", "变量.code"];
+    let header = ["模板名称", "标题", "描述", "价格", "库存", "邮费模式", "图片", "付款发货启用", "付款发货内容", "变量.link", "变量.code"];
     let file = ExportFile {
-        file_name: format!("{}-{label}.csv", safe_stem(options.file_stem.as_deref())),
+        file_name: format!("{}-商品模板.csv", safe_stem(options.file_stem.as_deref())),
         content: csv_text(&header, &rows),
         rows: rows.len(),
     };
@@ -546,13 +534,10 @@ mod tests {
     }
 
     #[test]
-    fn listing_uses_the_account_column_and_warns_without_a_delivery_template() {
-        let mut options = opts(XianyuTarget::Listing);
-        options.account_id = Some("acc-1".to_string());
-        let result = build_product_csv(&[product("资源", "https://pan.xunlei.com/s/x")], &options).unwrap();
-        assert_eq!(result.files[0].file_name, "Ydisks-虚拟商品-批量铺货.csv");
+    fn a_missing_delivery_template_turns_delivery_off_and_warns() {
+        let result = build_product_csv(&[product("资源", "https://pan.xunlei.com/s/x")], &opts(XianyuTarget::ProductTemplate)).unwrap();
         assert!(result.files[0].content.contains(
-            "\"acc-1\",\"资源\",\"\",\"9.90\",\"99\",\"none\",\"2/0.jpg;2/1.png\",\"否\",\"\",\"https://pan.xunlei.com/s/x\",\"\""
+            "\"资源\",\"资源\",\"\",\"9.90\",\"99\",\"none\",\"2/0.jpg;2/1.png\",\"否\",\"\",\"https://pan.xunlei.com/s/x\",\"\""
         ));
         assert!(result.warnings.len() == 1 && result.warnings[0].contains("发货模板"));
     }
@@ -592,12 +577,11 @@ mod tests {
 
     #[test]
     fn product_tables_respect_the_target_row_limit() {
-        let many: Vec<_> = (0..51).map(|n| product(&format!("m{n}"), "https://a")).collect();
-        let listing = opts(XianyuTarget::Listing);
-        assert!(build_product_csv(&many, &listing).unwrap_err().contains("最多 50"));
-        assert!(build_product_csv(&many[..50], &listing).unwrap().files[0].content.contains("\"51/0.jpg;51/1.png\""));
-        assert!(build_product_csv(&many, &opts(XianyuTarget::ProductTemplate)).is_ok());
-        assert_eq!(build_product_csv(&[], &listing).unwrap_err(), "没有要导出的商品");
+        let many: Vec<_> = (0..301).map(|n| product(&format!("m{n}"), "https://a")).collect();
+        let table = opts(XianyuTarget::ProductTemplate);
+        assert!(build_product_csv(&many, &table).unwrap_err().contains("最多 300"));
+        assert!(build_product_csv(&many[..300], &table).unwrap().files[0].content.contains("\"301/0.jpg;301/1.png\""));
+        assert_eq!(build_product_csv(&[], &table).unwrap_err(), "没有要导出的商品");
         assert_eq!(build_product_csv(&many, &opts(XianyuTarget::CardBatch)).unwrap_err(), "卡密组没有商品表");
         assert_eq!(build_product_csv(&many, &XianyuExportOptions::default()).unwrap_err(), "请选择导出目标");
     }
@@ -632,9 +616,7 @@ mod tests {
         assert_eq!(error, "请选择导出目标");
         let result = build_xianyu_export(&[], &opts(XianyuTarget::CardBatch)).unwrap();
         assert_eq!((result.files.len(), result.exported), (0, 0));
-        for target in [XianyuTarget::ProductTemplate, XianyuTarget::Listing] {
-            assert!(build_xianyu_export(&[], &opts(target)).unwrap_err().contains("商品编辑器"));
-        }
+        assert!(build_xianyu_export(&[], &opts(XianyuTarget::ProductTemplate)).unwrap_err().contains("商品编辑器"));
     }
 
     #[test]
