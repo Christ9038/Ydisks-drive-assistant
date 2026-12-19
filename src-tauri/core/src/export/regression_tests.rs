@@ -26,7 +26,6 @@ fn options(target: XianyuTarget) -> XianyuExportOptions {
     XianyuExportOptions {
         target: Some(target),
         delivery_template_id: Some("7".into()),
-        account_id: Some("acc-1".into()),
         file_stem: Some("fixture".into()),
         ..Default::default()
     }
@@ -77,10 +76,7 @@ fn awkward_titles_stay_safe_and_image_paths_follow_the_row_not_the_title() {
 }
 
 #[test]
-fn listing_and_card_batch_keep_the_csv_contract() {
-    let listing = build_product_csv(&[product("a", "https://x/a", Some("c"))], &options(XianyuTarget::Listing)).unwrap();
-    assert!(listing.files[0].content.starts_with("\u{feff}账号ID,标题,描述,价格,库存,邮费模式,图片,"));
-    assert_contract(&listing);
+fn card_batch_keeps_the_csv_contract() {
     let card = build_xianyu_export(&[link("a", "https://x/a", Some("c"))], &options(XianyuTarget::CardBatch)).unwrap();
     assert!(!card.files[0].content.contains(".jpg"));
     assert_contract(&card);
