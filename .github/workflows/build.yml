@@ -52,6 +52,18 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # 代码里没有默认控制台地址：变量为空时发出去的安装包连不上后台，直接不让发版。
+      - name: Require console address (release only)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          CONSOLE_API_BASE: ${{ vars.YDISKS_CONSOLE_API_BASE }}
+        run: |
+          if [[ -z "${CONSOLE_API_BASE// /}" ]]; then
+            echo "::error::请先在仓库 Actions Variables 设置 YDISKS_CONSOLE_API_BASE"
+            exit 1
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@v5
         with:
