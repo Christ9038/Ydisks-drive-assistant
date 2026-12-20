@@ -21,7 +21,12 @@ permissions:
   actions: write
 
 jobs:
+  # 门禁不过不打包、不发布。
+  gate:
+    uses: ./.github/workflows/gate.yml
+
   build:
+    needs: gate
     strategy:
       fail-fast: false
       matrix:

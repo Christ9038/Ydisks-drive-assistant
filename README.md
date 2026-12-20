@@ -181,6 +181,7 @@ API Key 检测通过后由 Rust 保存到应用 SQLite，前端会立即清空�
 | 后端编译检查 | `cargo check`（在 `src-tauri/` 下） |
 | 后端测试 | `cargo test`（在 `src-tauri/` 下） |
 | 后端真实网络测试 | `cargo test -- --ignored`（需设 `YDISKS_LIVE_*` 环境变量） |
+| 发布门禁（提交前必过） | `npm run gate`（见 [测试与发布门禁](docs/测试与发布门禁.md)） |
 
 ### 测试
 

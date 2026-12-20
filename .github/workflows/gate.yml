@@ -1,0 +1,57 @@
+name: gate
+
+# 发布门禁：覆盖率（行、函数 100%）→ 冒烟 → 网盘接口模拟 → 回归。说明见 docs/测试与发布门禁.md。
+# PR 上直接跑；推到 main 与手动发布时由 build.yml 调用，门禁不过不打包、不发布。
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # 与 scripts/gate/coverage.sh 的 RUST_COVERAGE_TOOLCHAIN 一致。
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo install cargo-llvm-cov --locked
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # Linux 构建机没有桌面界面依赖（GTK），桌面壳的编译检查见下面的 desktop 任务。
+      - run: bash scripts/gate/all.sh --skip-desktop
+
+  # PR 阶段的桌面壳编译检查；推到 main 时打包任务本身就会编译，不重复。
+  desktop:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: cargo check --workspace --locked
+        working-directory: src-tauri

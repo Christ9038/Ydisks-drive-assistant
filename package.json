@@ -12,7 +12,12 @@
     "test": "vitest run",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "gate": "bash scripts/gate/all.sh",
+    "gate:coverage": "bash scripts/gate/coverage.sh",
+    "gate:smoke": "bash scripts/gate/smoke.sh",
+    "gate:drive-mock": "bash scripts/gate/drive-mock.sh",
+    "gate:regression": "bash scripts/gate/regression.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
