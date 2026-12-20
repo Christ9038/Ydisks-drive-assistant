@@ -100,6 +100,14 @@ const BDSTOKEN_TTL: std::time::Duration =
 static BDSTOKENS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>> =
     std::sync::OnceLock::new();
 
+/// 测试用：把某个登录态缓存的 bdstoken 记成早已过期。
+#[cfg(test)]
+pub(super) fn expire_cached_bdstoken(cookie: &str) {
+    let mut cache = BDSTOKENS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = cache.get_mut(&bdstoken_cache_key(cookie)).expect("还没有缓存");
+    entry.1 = entry.1.checked_sub(BDSTOKEN_TTL).expect("时钟无法回拨");
+}
+
 fn bdstoken_cache_key(cookie: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(cookie.trim().as_bytes());

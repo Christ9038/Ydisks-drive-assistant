@@ -95,3 +95,5 @@ macro_rules! invoke_handler {
 
 #[cfg(test)]
 mod edge_tests;
+#[cfg(test)]
+mod lite_gate_tests;

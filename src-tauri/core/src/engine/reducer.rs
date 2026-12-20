@@ -333,12 +333,26 @@ pub fn derive_transfer_success(batch: &Batch, api_key_configured: bool) -> Trans
 }
 
 /// 凭证类错误（需要用户重新登录）的判断，与前端 `isCredentialErrorMessage` 一致。
+///
+/// 入参形如 `stage: message（code）`。只看正文：阶段名（如 `quark_token`、`xunlei_auth`）不代表原因；
+/// 请求没发出去或响应没读完属于网络问题，应当可以重试。
 pub fn is_credential_error_message(message: &str) -> bool {
-    [
-        "auth", "401", "登录", "Cookie", "token", "凭证", "授权", "过期", "失效",
-    ]
-    .iter()
-    .any(|needle| message.contains(needle))
+    let body = match message.split_once(": ") {
+        Some((stage, rest)) if stage.chars().all(|c| c.is_ascii_lowercase() || c == '_') => rest,
+        _ => message,
+    };
+    // `HTTP 请求失败：401` 这类带状态码的是服务端的答复，其余是网络层错误（文字里带请求地址）。
+    let network = body.starts_with("读取 HTTP 响应失败")
+        || body
+            .strip_prefix("HTTP 请求失败：")
+            .is_some_and(|detail| !detail.starts_with(|c: char| c.is_ascii_digit()));
+    !network
+        && [
+            "auth", "401", "登录", "Cookie", "token", "凭证", "授权", "过期", "失效",
+            "require login", "invalid_grant", "errno=-6",
+        ]
+        .iter()
+        .any(|needle| body.contains(needle))
 }
 
 /// 把后端错误格式化为 `stage: message（code）`，与前端 `formatBackendError` 一致。
@@ -1146,5 +1160,24 @@ mod tests {
         assert_eq!(logs[0].message, "m89");
         assert!(is_credential_error_message("Cookie 已过期"));
         assert!(!is_credential_error_message("网络超时"));
+        // 网络层错误不算，哪怕阶段名或请求地址里带 token / auth。
+        for message in [
+            "quark_token: HTTP 请求失败：error sending request for url (https://x/share/sharepage/token)（-7）",
+            "xunlei_auth: HTTP 请求失败：error sending request for url (https://x/v1/auth/token)（-7）",
+            "quark_auth: 读取 HTTP 响应失败：connection closed（-7）",
+            "quark_token: 分享不存在（41006）",
+        ] {
+            assert!(!is_credential_error_message(message), "{message}");
+        }
+        for message in [
+            "quark_auth: 夸克登录态已过期，请重新登录（401）",
+            "quark_list: require login [guest]（31001）",
+            "xunlei_token: invalid_grant（4126）",
+            "baidu_list: 百度目录读取失败，errno=-6（-6）",
+            "quark_save: HTTP 请求失败：401（401）",
+            "baidu_bdstoken: 百度未返回 bdstoken（-4）",
+        ] {
+            assert!(is_credential_error_message(message), "{message}");
+        }
     }
 }
