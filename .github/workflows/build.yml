@@ -48,7 +48,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 0 || 1 }}
+          # 版本号由标签与提交数推导，需要完整历史。
+          fetch-depth: 0
           fetch-tags: true
 
       - name: Setup Node
@@ -262,7 +263,7 @@ jobs:
         run: node scripts/version.mjs
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -282,6 +283,13 @@ jobs:
           FILES=$(find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) | sort)
           if [ -z "$FILES" ]; then
             echo "No installer artifacts found; aborting release."
+            exit 1
+          fi
+          # Windows 安装包文件名带版本号：与要发布的版本不一致说明版本没注入成功。
+          WRONG=$(find artifacts -type f \( -name '*.msi' -o -name '*.exe' \) ! -name "*_${VERSION}_*")
+          if [ -n "$WRONG" ]; then
+            echo "安装包版本与 $TAG 不一致："
+            echo "$WRONG"
             exit 1
           fi
           echo "Creating $TAG with:"
