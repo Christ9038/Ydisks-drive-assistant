@@ -17,12 +17,15 @@
  * （如 1.0.3）只在发版构建时由本脚本临时注入，不提交回仓库，保持提交历史干净。
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
-/** 运行 shell 命令，失败（如无 tag）返回空串。 */
-function sh(cmd) {
+/**
+ * 运行 git，失败（如无 tag）返回空串。参数直接传给进程，不经过 shell：
+ * Windows 的 cmd 不认单引号，带引号的匹配规则会匹配不到任何 tag。
+ */
+function git(...args) {
   try {
-    return execSync(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return '';
   }
@@ -35,11 +38,11 @@ function fileBaseVersion() {
 
 /** 推导完整版本号。 */
 function computeVersion() {
-  const tag = sh("git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*'");
+  const tag = git('describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*.[0-9]*.[0-9]*');
   if (!tag) return fileBaseVersion();
   const m = tag.match(/^v(\d+)\.(\d+)\.(\d+)$/);
   if (!m) return fileBaseVersion();
-  const ahead = Number(sh(`git rev-list --count ${tag}..HEAD`) || '0');
+  const ahead = Number(git('rev-list', '--count', `${tag}..HEAD`) || '0');
   return `${m[1]}.${m[2]}.${Number(m[3]) + ahead}`;
 }
 
