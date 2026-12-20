@@ -524,6 +524,10 @@ async fn baidu_bdstoken_is_reused_across_folders() {
     // 换了登录态（Cookie 不同）要重新取。
     server.run(list_entries(Provider::Baidu, "BDUSS=other", "/a")).await.unwrap();
     assert_eq!(2, server.requests_to(BAIDU_BDSTOKEN).len());
+    // 缓存过期后重新取。缓存键带模拟服务的作用域，回拨也要在作用域里做。
+    server.run(async { crate::providers::baidu::expire_cached_bdstoken("BDUSS=other") }).await;
+    server.run(list_entries(Provider::Baidu, "BDUSS=other", "/b")).await.unwrap();
+    assert_eq!(3, server.requests_to(BAIDU_BDSTOKEN).len());
 }
 
 // ———— 登录态校验（账号信息）与按平台分发 ————
