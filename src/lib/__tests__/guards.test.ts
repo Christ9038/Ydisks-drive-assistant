@@ -110,6 +110,10 @@ describe('状态判定', () => {
     expect(isCredentialErrorMessage('Cookie 过期')).toBe(true);
     expect(isCredentialErrorMessage('登录失效')).toBe(true);
     expect(isCredentialErrorMessage('网络错误')).toBe(false);
+    expect(isCredentialErrorMessage('quark_token: HTTP 请求失败：error sending request for url (https://x/token)（-7）')).toBe(false);
+    expect(isCredentialErrorMessage('quark_token: 分享不存在（41006）')).toBe(false);
+    expect(isCredentialErrorMessage('quark_list: require login [guest]（31001）')).toBe(true);
+    expect(isCredentialErrorMessage('quark_save: HTTP 请求失败：401（401）')).toBe(true);
   });
   it('isAwaitingProviderLogin', () => {
     expect(isAwaitingProviderLogin(account({ status: 'manual_required', pendingReason: '请完成官方窗口登录' }))).toBe(true);

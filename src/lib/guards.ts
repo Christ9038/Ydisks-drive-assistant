@@ -84,7 +84,12 @@ export const isXunleiAuthorizationPendingMessage = (message: string) => (
 );
 
 /** 凭证类错误消息（登录态失效 / 401 / cookie / token 过期等）。 */
-export const isCredentialErrorMessage = (message: string) => /auth|401|登录|Cookie|token|凭证|授权|过期|失效/.test(message);
+export const isCredentialErrorMessage = (message: string) => {
+  // 只看正文：阶段名（如 `quark_token`）不代表原因；请求没发出去或响应没读完是网络问题。
+  const body = message.replace(/^[a-z_]+: /, '');
+  if (/^(读取 HTTP 响应失败|HTTP 请求失败：(?!\d))/.test(body)) return false;
+  return /auth|401|登录|Cookie|token|凭证|授权|过期|失效|require login|invalid_grant|errno=-6/.test(body);
+};
 
 /** 账号是否处于「等待用户在官方/授权窗口完成登录」状态。 */
 export const isAwaitingProviderLogin = (account: ProviderAccount) => account.status === 'manual_required'

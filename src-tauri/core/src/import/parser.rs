@@ -143,14 +143,74 @@ fn parse_resource_line(line: &str) -> Option<ParsedImportResource> {
     })
 }
 
+/// 从引号后开始读一个带引号的单元格：`""` 表示一个引号。只有闭合引号后面紧跟分隔符、换行或结尾才算数，
+/// 否则返回 `None`，按普通文字处理（避免一个落单的引号吞掉后面的行）。返回内容和消费掉的字节数。
+fn read_quoted_cell(rest: &str) -> Option<(String, usize)> {
+    let mut cell = String::new();
+    let mut chars = rest.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if ch != '"' {
+            cell.push(ch);
+        } else if chars.next_if(|(_, next)| *next == '"').is_some() {
+            cell.push('"');
+        } else {
+            let after = rest[at + 1..].trim_start_matches([' ', '\t']);
+            let closed = after.is_empty() || after.starts_with([',', '\r', '\n']);
+            return closed.then_some((cell, at + 1));
+        }
+    }
+    None
+}
+
+/// 把 CSV 文本切成记录和单元格，支持引号内的逗号、换行和转义引号；空行忽略。
+fn split_csv(text: &str) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut record: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut rest = text.trim_start_matches('\u{feff}');
+    loop {
+        let mut chars = rest.chars();
+        let next = chars.next();
+        match next {
+            Some('"') if cell.trim().is_empty() => match read_quoted_cell(chars.as_str()) {
+                Some((value, used)) => {
+                    cell = value;
+                    rest = &chars.as_str()[used..];
+                    continue;
+                }
+                None => cell.push('"'),
+            },
+            Some(',') => record.push(std::mem::take(&mut cell).trim().to_string()),
+            Some('\n') | None => {
+                record.push(std::mem::take(&mut cell).trim().to_string());
+                if record.len() > 1 || !record[0].is_empty() {
+                    records.push(std::mem::take(&mut record));
+                }
+                record.clear();
+                if next.is_none() {
+                    return records;
+                }
+            }
+            Some(ch) => cell.push(ch),
+        }
+        rest = chars.as_str();
+    }
+}
+
 /// 解析单行 CSV 为资源：首列为标题、次列为链接、第三列为提取码；首行命中表头关键词时跳过。
-fn parse_csv_line(line: &str, index: usize) -> Option<ParsedImportResource> {
+fn parse_csv_line(cells: &[String], index: usize) -> Option<ParsedImportResource> {
+    // 提取码和链接的兜底查找按整行进行；单元格内的逗号换成空格，列的位置才不会错开。
+    let line = cells
+        .iter()
+        .map(|cell| cell.replace([',', '，', '\n', '\r'], " "))
+        .collect::<Vec<_>>()
+        .join(",");
+    let line = line.as_str();
     if index == 0 && (line.contains("标题") || line.contains("网盘链接") || line.contains("链接"))
     {
         return None;
     }
 
-    let cells = line.split(',').map(str::trim).collect::<Vec<_>>();
     let raw_source_url = cells
         .get(1)
         .map(|value| normalize_share_url(value))
@@ -207,11 +267,10 @@ pub fn parse_import_csv(
     parse_import_items(
         provider,
         account_id,
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
+        split_csv(text)
+            .iter()
             .enumerate()
-            .map(|(index, line)| parse_csv_line(line, index))
+            .map(|(index, cells)| parse_csv_line(cells, index))
             .collect(),
         existing_urls,
         dedupe_enabled,
@@ -484,7 +543,7 @@ mod tests {
     fn parse_csv_line_should_skip_header_and_parse_data_rows() {
         assert_eq!(
             None,
-            parse_csv_line("标题,网盘链接,提取码", 0),
+            parse_csv_line(&split_csv("标题,网盘链接,提取码")[0], 0),
             "header row at index 0 is skipped",
         );
         assert_eq!(
@@ -493,8 +552,33 @@ mod tests {
                 provider: Provider::Quark,
                 source_url: "https://pan.quark.cn/s/aaa".to_string(),
             }),
-            parse_csv_line("标题A,https://pan.quark.cn/s/aaa,", 1),
+            parse_csv_line(&split_csv("标题A,https://pan.quark.cn/s/aaa,")[0], 1),
             "data row with empty access code",
+        );
+    }
+
+    #[test]
+    fn split_csv_should_honour_quotes() {
+        assert_eq!(
+            split_csv("\u{feff}\"a,b\", \"say \"\"hi\"\"\" \r\n\r\n\"两\n行\",x\n"),
+            [vec!["a,b", "say \"hi\""], vec!["两\n行", "x"]],
+        );
+        // 没闭合、或闭合后还有文字的引号按原样保留，不吞掉下一行。
+        assert_eq!(
+            split_csv("\"没闭合,u1\n\"精品\"合集,u2\n5\" 屏,u3"),
+            [vec!["\"没闭合", "u1"], vec!["\"精品\"合集", "u2"], vec!["5\" 屏", "u3"]],
+        );
+        assert_eq!(split_csv("\"到结尾都没闭合,u4"), [vec!["\"到结尾都没闭合", "u4"]]);
+    }
+
+    #[test]
+    fn parse_import_csv_should_accept_quoted_cells() {
+        let csv = "标题,网盘链接,提取码\n\"资料,2024合集\",\"https://pan.baidu.com/s/1abc\",\n\"课程，全套\",https://pan.baidu.com/s/1def,\"k9x2\"";
+        let result = parse_import_csv(Provider::Baidu, "acc", csv, &[], true);
+        let got: Vec<_> = result.accepted.iter().map(|r| (r.title.as_str(), r.source_url.as_str())).collect();
+        assert_eq!(
+            got,
+            [("资料,2024合集", "https://pan.baidu.com/s/1abc"), ("课程，全套", "https://pan.baidu.com/s/1def?pwd=k9x2")],
         );
     }
 
