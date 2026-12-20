@@ -30,6 +30,7 @@ git push Ydisks-drive-assistant main
 ### 前提
 
 - 代码已推到 `main`（`git push Ydisks-drive-assistant main`）。
+- 仓库 **Settings -> Secrets and variables -> Actions -> Variables** 设置了 `YDISKS_CONSOLE_API_BASE`（编进安装包的控制台地址）；为空时发版失败。
 - GitHub 仓库 **Settings -> Actions -> General -> Workflow permissions** 允许 `GITHUB_TOKEN` 读写（release job 需要 `contents: write`，已在 workflow 声明）。
 
 ### 步骤
