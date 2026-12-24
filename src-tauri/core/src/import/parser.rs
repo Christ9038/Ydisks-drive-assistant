@@ -188,7 +188,7 @@ fn remove_link_labels(text: &str) -> String {
                 .iter()
                 .find_map(|suffix| label.strip_suffix(suffix));
             match rest {
-                Some(rest) => Some(rest).filter(|rest| !rest.is_empty()),
+                Some(rest) => Some(rest).filter(|rest| !rest.is_empty() && !PLATFORM_WORDS.contains(rest)),
                 None => Some(word),
             }
         })
@@ -295,16 +295,20 @@ fn parse_pasted_table_row(line: &str) -> Option<Vec<ParsedImportResource>> {
     let adjacent = cells[first..=last]
         .iter()
         .all(|cell| is_link(cell) || cell.is_empty() || extract_loose_access_code(cell).is_some());
-    (first < last && alone && adjacent).then(|| parse_csv_line(&cells, None))
+    (first < last && alone && adjacent).then(|| parse_csv_line(&cells, &Columns::default()))
 }
 
 /// 一行里有多个网盘链接。标题和提取码可能都写在链接前面，也可能都写在后面：
 /// 行首有标题时按「标题在前」，行尾多出来的文字当作备注；某个链接旁边没有标题时用行首的。
 fn parse_multi_link_line(line: &str, links: &[Range<usize>]) -> Vec<ParsedImportResource> {
     let title_of = |text: &str| {
+        // 末尾的平台名是对后面那个链接的说明。
         let title = clean_title(text);
-        let only_platform = PLATFORM_WORDS.contains(&title.as_str());
-        if only_platform { String::new() } else { title }
+        let mut words: Vec<&str> = title.split(' ').collect();
+        while words.last().is_some_and(|word| PLATFORM_WORDS.contains(word)) {
+            words.pop();
+        }
+        words.join(" ")
     };
     let after = |index: usize| {
         let end = links.get(index + 1).map_or(line.len(), |next| next.start);
@@ -316,22 +320,31 @@ fn parse_multi_link_line(line: &str, links: &[Range<usize>]) -> Vec<ParsedImport
         _ => after(index - 1),
     };
     let code_of = |text: &str| extract_labeled_access_code(&strip_urls(text));
-    let codes_before = code_of(before(0)).is_some() && code_of(after(links.len() - 1)).is_none();
+    let last = links.len() - 1;
     let is_baidu = |index: usize| detect_provider(&line[links[index].clone()]) == Provider::Baidu;
     let only_baidu = (0..links.len()).filter(|index| is_baidu(*index)).count() == 1;
+    let foreign_at = |text: &str| ["夸克", "迅雷"].iter().filter_map(|word| text.find(word)).min();
+    // 行首、行尾的提取码：没写明是夸克或迅雷的，才可能是百度的。
+    let shared_code = |text: &str| code_of(text).filter(|_| foreign_at(text).is_none());
+    let codes_before = code_of(before(0)).is_some() && code_of(after(last)).is_none();
+    // 只有百度链接要补提取码。
     let access_code = |index: usize| {
-        // 只有百度链接要补提取码；整行只有一个百度链接时，写在哪里的都是它的。
-        if only_baidu {
-            return code_of(after(index)).or_else(|| code_of(line));
-        }
         if codes_before {
-            return code_of(before(index));
+            return code_of(before(index)).or_else(|| only_baidu.then(|| shared_code(before(0))).flatten());
         }
-        // 前一个链接也是百度时，中间的提取码归前一个。
-        code_of(after(index)).or_else(|| {
-            let free = index == 0 || !is_baidu(index - 1);
-            free.then(|| code_of(before(index))).flatten()
-        })
+        // 链接后面的归它，但「夸克 提取码：…」是在说后面那个夸克链接。
+        let behind = after(index);
+        let own = match foreign_at(behind) {
+            Some(at) if index < last => &behind[..at],
+            _ => behind,
+        };
+        code_of(own)
+            .or_else(|| match index {
+                0 => shared_code(before(0)),
+                // 两个链接之间的提取码归前一个，除非写在「百度」后面。
+                _ => before(index).rfind("百度").and_then(|at| code_of(&before(index)[at..])),
+            })
+            .or_else(|| only_baidu.then(|| shared_code(after(last))).flatten())
     };
     links
         .iter()
@@ -430,6 +443,34 @@ fn title_column(header: &[String]) -> Option<usize> {
         .or_else(|| header.iter().position(|cell| cell.contains("标题")))
 }
 
+/// 从表头认出的列；没有表头时都为空。
+#[derive(Default)]
+struct Columns {
+    title: Option<usize>,
+    /// 提取码列，不含写明属于夸克、迅雷的。
+    codes: Vec<usize>,
+}
+
+impl Columns {
+    fn from_header(header: &[String]) -> Self {
+        let has = |cell: &str, words: &[&str]| words.iter().any(|word| cell.contains(word));
+        let codes = (0..header.len())
+            .filter(|column| {
+                let cell = &header[*column];
+                cell_links(cell).is_empty()
+                    && has(cell, &["提取码", "访问码", "密码"])
+                    && !has(cell, &["夸克", "迅雷", "解压"])
+            })
+            .collect();
+        let title = title_column(header);
+        Self {
+            // 没有表头时，首行标题里的「密码」不是列名。
+            codes: if header.iter().any(|cell| !cell_links(cell).is_empty()) { Vec::new() } else { codes },
+            title,
+        }
+    }
+}
+
 /// 表头写明属于其它平台的提取码列（如「夸克提取码」），不能补给百度链接。
 fn foreign_code_columns(header: &[String]) -> Vec<usize> {
     let has = |cell: &str, words: &[&str]| words.iter().any(|word| cell.contains(word));
@@ -480,13 +521,13 @@ fn row_title(cells: &[String], title_column: Option<usize>) -> String {
 }
 
 /// 解析一行表格：每个网盘链接各成一条，共用标题（例如每个平台一列）。没有链接的行（包括表头）返回空。
-fn parse_csv_line(cells: &[String], title_column: Option<usize>) -> Vec<ParsedImportResource> {
+fn parse_csv_line(cells: &[String], columns: &Columns) -> Vec<ParsedImportResource> {
     let links: Vec<(usize, Vec<Range<usize>>)> = cells
         .iter()
         .enumerate()
         .map(|(column, cell)| (column, cell_links(cell)))
         .collect();
-    let title = row_title(cells, title_column);
+    let title = row_title(cells, columns.title);
     let only_one = links.iter().map(|(_, ranges)| ranges.len()).sum::<usize>() == 1;
     let mut out = Vec::new();
     for (column, ranges) in links {
@@ -494,11 +535,11 @@ fn parse_csv_line(cells: &[String], title_column: Option<usize>) -> Vec<ParsedIm
         for (at, range) in ranges.iter().enumerate() {
             let next = ranges.get(at + 1).map(|next| next.start);
             let code = extract_labeled_access_code(&strip_urls(&cell[range.end..next.unwrap_or(cell.len())]))
-                .or_else(|| next.is_none().then(|| access_code_right_of(cells, column)).flatten())
+                .or_else(|| next.is_none().then(|| access_code_right_of(cells, column, columns)).flatten())
                 // 只有一个链接时，写在哪里的提取码都是它的。
                 .or_else(|| {
                     only_one
-                        .then(|| extract_labeled_access_code(&strip_urls(&cells.join(" "))))
+                        .then(|| cells.iter().find_map(|cell| standalone_access_code(&strip_urls(cell))))
                         .flatten()
                 });
             let url = normalize_share_url(&cell[range.clone()]);
@@ -509,19 +550,25 @@ fn parse_csv_line(cells: &[String], title_column: Option<usize>) -> Vec<ParsedIm
 }
 
 /// 从某一列往右找提取码：跳过其它平台的链接列，遇到下一个百度链接为止。
+/// 表头写明提取码列时，没有「提取码」字样的只认那一列；标题列始终不看。
 /// 右边一格空着、后面又是别的链接时，是「链接,提取码,链接,提取码」的排法，说明这个链接没有提取码。
-fn access_code_right_of(cells: &[String], column: usize) -> Option<String> {
+fn access_code_right_of(cells: &[String], column: usize, columns: &Columns) -> Option<String> {
     let right = &cells[column + 1..];
     let blank = right.first().is_some_and(|cell| cell.is_empty());
     if blank && right.iter().any(|cell| !cell_links(cell).is_empty()) {
         return None;
     }
+    let may_be_bare = |at: usize| columns.codes.is_empty() || columns.codes.contains(&at);
     cells
         .iter()
+        .enumerate()
         .skip(column + 1)
-        .take_while(|cell| detect_provider(cell) != Provider::Baidu)
-        .filter(|cell| find_urls(cell).is_empty())
-        .find_map(|cell| extract_labeled_access_code(cell).or_else(|| extract_loose_access_code(cell)))
+        .take_while(|(_, cell)| detect_provider(cell) != Provider::Baidu)
+        .filter(|(at, cell)| columns.title != Some(*at) && find_urls(cell).is_empty())
+        .find_map(|(at, cell)| {
+            extract_labeled_access_code(cell)
+                .or_else(|| may_be_bare(at).then(|| extract_loose_access_code(cell)).flatten())
+        })
 }
 
 /// 单独一行的提取码。「达芬奇密码 2006」这样的标题不算：「密码」「pwd」「code」要写在行首并带冒号或等号。
@@ -604,7 +651,7 @@ pub fn parse_import_csv(
     dedupe_enabled: bool,
 ) -> ImportParseResult {
     let mut rows = split_table(text);
-    let title_column = rows.first().and_then(|header| title_column(header));
+    let columns = rows.first().map(|header| Columns::from_header(header)).unwrap_or_default();
     let foreign = rows.first().map(|header| foreign_code_columns(header)).unwrap_or_default();
     for cells in &mut rows {
         for column in &foreign {
@@ -616,7 +663,7 @@ pub fn parse_import_csv(
     parse_import_items(
         provider.into(),
         account_id,
-        rows.iter().map(|cells| parse_csv_line(cells, title_column)).collect(),
+        rows.iter().map(|cells| parse_csv_line(cells, &columns)).collect(),
         existing_urls,
         dedupe_enabled,
     )
@@ -885,7 +932,7 @@ mod tests {
     fn parse_csv_line_should_skip_header_and_parse_data_rows() {
         assert_eq!(
             Vec::<ParsedImportResource>::new(),
-            parse_csv_line(&split_csv("标题,网盘链接,提取码")[0], None),
+            parse_csv_line(&split_csv("标题,网盘链接,提取码")[0], &Columns::default()),
             "header row at index 0 is skipped",
         );
         assert_eq!(
@@ -894,7 +941,7 @@ mod tests {
                 provider: Provider::Quark,
                 source_url: "https://pan.quark.cn/s/aaa".to_string(),
             }],
-            parse_csv_line(&split_csv("标题A,https://pan.quark.cn/s/aaa,")[0], None),
+            parse_csv_line(&split_csv("标题A,https://pan.quark.cn/s/aaa,")[0], &Columns::default()),
             "data row with empty access code",
         );
     }
@@ -1200,5 +1247,40 @@ mod tests {
             text("[电影[4K]](https://pan.quark.cn/s/a) | [剧集(全)](https://pan.xunlei.com/s/x)"),
             expect(&[("电影[4K]", "https://pan.quark.cn/s/a"), ("剧集(全)", "https://pan.xunlei.com/s/x")]),
         );
+    }
+
+    #[test]
+    fn codes_and_platform_words_belong_to_the_link_they_describe() {
+        let text = |text: &str| parsed(parse_import_text(None, "", text, &[], true));
+        let (quark, baidu) = ("https://pan.quark.cn/s/a", "https://pan.baidu.com/s/1b");
+        let coded = "https://pan.baidu.com/s/1b?pwd=ab12";
+        let named = |title: &str, first: &str, second: &str| expect(&[(title, first), (title, second)]);
+        let unnamed = |first: &str, second: &str| named("未命名资源", first, second);
+        // 夸克链接后面的是夸克的；百度的写在下一行。
+        assert_eq!(text(&format!("夸克 {quark} 提取码：qk12 百度 {baidu}")), unnamed(quark, baidu));
+        assert_eq!(text(&format!("夸克 {quark} 提取码：qk12 百度 {baidu}\n提取码：ab12")), unnamed(quark, coded));
+        assert_eq!(text(&format!("{baidu} 夸克 提取码：qk12 {quark}")), unnamed(baidu, quark));
+        assert_eq!(text(&format!("夸克 提取码：qk12 {quark} 百度 {baidu}")), unnamed(quark, baidu));
+        // 提取码写在行首，或都写在各自链接前面。
+        assert_eq!(text(&format!("提取码：ab12 {quark} {baidu}")), unnamed(quark, coded));
+        assert_eq!(text(&format!("提取码：qk12 {quark} 提取码：ab12 {baidu}")), unnamed(quark, coded));
+        // 「夸克链接：」只是说明。
+        assert_eq!(text(&format!("夸克链接：{quark}")), expect(&[("未命名资源", quark)]));
+        assert_eq!(text(&format!("课程合集 夸克链接：{quark} 百度链接：{baidu}")), named("课程合集", quark, baidu));
+        assert_eq!(text(&format!("课程合集 夸克 {quark} 百度网盘 {baidu}")), named("课程合集", quark, baidu));
+    }
+
+    #[test]
+    fn csv_titles_are_never_taken_as_access_codes() {
+        let csv = |csv: &str| parsed(parse_import_csv(None, "", csv, &[], true));
+        for title in ["2012 世界末日", "1917", "达芬奇密码 2006"] {
+            assert_eq!(
+                csv(&format!("链接,标题,提取码\nhttps://pan.baidu.com/s/1a,{title},9x8y")),
+                expect(&[(title, "https://pan.baidu.com/s/1a?pwd=9x8y")]),
+            );
+            assert_eq!(csv(&format!("{title},https://pan.baidu.com/s/1a")), expect(&[(title, "https://pan.baidu.com/s/1a")]));
+        }
+        // 表头写明了提取码列：那一列是空的，也不拿备注凑数。
+        assert_eq!(csv("标题,链接,备注,提取码\nA,https://pan.baidu.com/s/1a,2024 新版,"), expect(&[("A", "https://pan.baidu.com/s/1a")]));
     }
 }
