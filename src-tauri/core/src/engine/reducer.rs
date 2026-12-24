@@ -1130,6 +1130,17 @@ mod tests {
     }
 
     #[test]
+    fn batches_of_different_platforms_run_side_by_side() {
+        let mut all: Vec<Batch> = vec![];
+        for provider in ProviderTag::ALL {
+            let created = create_batch(&BatchDraft { provider, ..draft(3) }, &all);
+            all = normalize_platform_queues([vec![created], all].concat());
+        }
+        assert!(all.iter().all(|b| b.status == BatchStatus::Running));
+        assert_eq!(create_batch(&draft(3), &all).status, BatchStatus::Queued);
+    }
+
+    #[test]
     fn quota_release() {
         let mut targeted = batch(vec![item(TaskStatus::WaitingQuota)]);
         targeted.status = BatchStatus::WaitingQuota;

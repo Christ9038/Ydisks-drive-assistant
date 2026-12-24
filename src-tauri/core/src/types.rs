@@ -129,6 +129,13 @@ pub struct BackendAccountOption {
     pub account_type_name: Option<String>,
 }
 
+/// 后台账号类型（夸克网盘、百度网盘……），由后台管理员配置。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackendAccountType {
+    pub id: String,
+    pub name: String,
+}
+
 /// 后台渠道选项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
