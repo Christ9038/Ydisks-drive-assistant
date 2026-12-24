@@ -629,7 +629,8 @@ pub fn create_batch(draft: &BatchDraft, existing: &[Batch]) -> Batch {
     }
 }
 
-/// 额度增加后释放等待额度的项：先扣掉未完成项已预留的额度，再按队列顺序放行。返回是否有变化。
+/// 额度增加后释放等待额度的项：先扣掉未完成项已预留的额度，再按队列顺序放行。
+/// 需要人工处理的失败项不预留，否则会一直挡住别的任务。返回是否有变化。
 pub fn release_waiting_quota(batches: &mut Vec<Batch>, available_short_links: i64) -> bool {
     let reserved: i64 = batches
         .iter()
@@ -637,7 +638,9 @@ pub fn release_waiting_quota(batches: &mut Vec<Batch>, available_short_links: i6
             let per_item = b.short_link_targets.len() as i64;
             b.items
                 .iter()
-                .filter(|i| i.status != TaskStatus::Done && i.status != TaskStatus::WaitingQuota)
+                .filter(|i| {
+                    !matches!(i.status, TaskStatus::Done | TaskStatus::WaitingQuota | TaskStatus::ManualRequired)
+                })
                 .count() as i64
                 * per_item
         })
@@ -1151,6 +1154,15 @@ mod tests {
         assert_eq!(all[0].items[0].status, TaskStatus::Pending);
         assert_eq!(all[0].waiting_quota, 0);
         assert_ne!(all[0].status, BatchStatus::WaitingQuota);
+
+        // 需要人工处理的失败项不占额度；还要自动重试的占。
+        for (blocker, freed) in [(TaskStatus::ManualRequired, true), (TaskStatus::WaitingRetry, false)] {
+            let mut failed = batch(vec![item(blocker)]);
+            let mut waiting = batch(vec![item(TaskStatus::WaitingQuota)]);
+            failed.short_link_targets = vec![target("a")];
+            waiting.short_link_targets = vec![target("a")];
+            assert_eq!(freed, release_waiting_quota(&mut vec![failed, waiting], 1));
+        }
 
         // 正在运行的批次里有一部分条目在等额度：放行这些条目，批次状态不变。
         let mut running = batch(vec![item(TaskStatus::Transferring), item(TaskStatus::WaitingQuota)]);
