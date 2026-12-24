@@ -201,22 +201,36 @@ const PLATFORM_WORDS: [&str; 9] = [
     "夸克", "夸克网盘", "百度", "百度网盘", "百度云", "迅雷", "迅雷网盘", "迅雷云盘", "网盘",
 ];
 
-/// 整理出标题：去掉链接、分隔符、提取码和链接说明。
-fn clean_title(text: &str) -> String {
+/// 把 Markdown 链接「[标题](地址)」改写成「标题 地址」；标题自己的括号不动。
+fn unwrap_markdown_links(text: &str) -> String {
     let mut plain = text.to_string();
     for range in find_urls(text).into_iter().rev() {
-        // Markdown 链接「[标题](地址)」连同括号一起去掉，只留标题；标题自己的括号不动。
-        let markdown = plain[..range.start].ends_with("](") && plain[range.end..].starts_with(')');
-        if markdown {
-            plain.replace_range(range.start - 2..range.end + 1, " ");
-            if let Some(open) = plain[..range.start - 2].rfind('[') {
-                plain.replace_range(open..open + 1, " ");
+        if !(plain[..range.start].ends_with("](") && plain[range.end..].starts_with(')')) {
+            continue;
+        }
+        plain.replace_range(range.end..range.end + 1, " ");
+        let close = range.start - 2;
+        plain.replace_range(close..range.start, " ");
+        // 往前找与它配对的「[」。
+        let mut depth = 1;
+        let open = plain[..close].char_indices().rev().find_map(|(at, ch)| {
+            match ch {
+                ']' => depth += 1,
+                '[' => depth -= 1,
+                _ => {}
             }
-        } else {
-            plain.replace_range(range, " ");
+            (depth == 0).then_some(at)
+        });
+        if let Some(open) = open {
+            plain.replace_range(open..open + 1, " ");
         }
     }
-    let text = plain;
+    plain
+}
+
+/// 整理出标题：去掉链接、分隔符、提取码和链接说明。
+fn clean_title(text: &str) -> String {
+    let text = strip_urls(&unwrap_markdown_links(text));
     let words = text
         .replace([',', '，', '|'], " ")
         .split_whitespace()
@@ -254,6 +268,8 @@ fn with_access_code(url: String, code: Option<String>) -> String {
 
 /// 解析单行粘贴文本。只有一个链接时，整行其余文字就是标题；有多个网盘链接时每个链接各成一条。
 fn parse_resource_line(line: &str) -> Vec<ParsedImportResource> {
+    let line = unwrap_markdown_links(line);
+    let line = line.as_str();
     let links = find_share_urls(line);
     if links.len() > 1 {
         return parse_pasted_table_row(line).unwrap_or_else(|| parse_multi_link_line(line, &links));
@@ -1171,5 +1187,18 @@ mod tests {
         let both = expect(&[("电影", "https://pan.baidu.com/s/1b"), ("电影", "https://pan.quark.cn/s/a")]);
         assert_eq!(csv("标题,百度链接,夸克链接,夸克提取码\n电影,https://pan.baidu.com/s/1b,https://pan.quark.cn/s/a,qk12\n缺列"), both);
         assert_eq!(csv("电影,https://pan.baidu.com/s/1b,,https://pan.quark.cn/s/a,qk12"), both);
+    }
+
+    #[test]
+    fn several_markdown_links_on_one_line_keep_their_titles() {
+        let text = |text: &str| parsed(parse_import_text(None, "", text, &[], true));
+        assert_eq!(
+            text("[标题A](https://pan.quark.cn/s/a) [标题B](https://pan.baidu.com/s/1b) 提取码：9x8y"),
+            expect(&[("标题A", "https://pan.quark.cn/s/a"), ("标题B", "https://pan.baidu.com/s/1b?pwd=9x8y")]),
+        );
+        assert_eq!(
+            text("[电影[4K]](https://pan.quark.cn/s/a) | [剧集(全)](https://pan.xunlei.com/s/x)"),
+            expect(&[("电影[4K]", "https://pan.quark.cn/s/a"), ("剧集(全)", "https://pan.xunlei.com/s/x")]),
+        );
     }
 }
