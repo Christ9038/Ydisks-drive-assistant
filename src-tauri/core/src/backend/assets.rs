@@ -1,13 +1,15 @@
 //! 后台资产拉取：配额、推广账号、渠道、域名。
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::backend::client::{get_backend_json, get_backend_json_with_timeout, BackendAuth};
+use crate::backend::client::{
+    get_backend_json, get_backend_json_with_timeout, post_backend_json, BackendAuth,
+};
 use crate::backend::short_links::{list_channels, ChannelItem};
-use crate::error::BackendClientError;
+use crate::error::{backend_error, BackendClientError};
 use crate::http::client::{as_string, as_u32};
 use crate::types::{
-    BackendAccountOption, BackendAssetsSnapshot, BackendChannelOption, BackendDomainOption,
+    BackendAccountOption, BackendAccountType, BackendAssetsSnapshot, BackendChannelOption, BackendDomainOption,
     BackendQuotaSummary,
 };
 
@@ -114,9 +116,76 @@ pub async fn fetch_backend_quota(
     ))
 }
 
+/// 读取后台配置的全部账号类型。
+pub async fn list_account_types(
+    auth: impl Into<BackendAuth<'_>>,
+) -> Result<Vec<BackendAccountType>, BackendClientError> {
+    let data = get_backend_json(auth, "/api/v1/assets/account-types", "account_types").await?;
+    Ok(data
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| BackendAccountType {
+            id: as_string(item.get("id")),
+            name: as_string(item.get("name")),
+        })
+        .filter(|item| !item.id.is_empty() && !item.name.is_empty())
+        .collect())
+}
+
+/// 新建推广账号，返回新账号。
+pub async fn create_account(
+    auth: impl Into<BackendAuth<'_>>,
+    account_type_id: &str,
+    name: &str,
+) -> Result<BackendAccountOption, BackendClientError> {
+    let (type_id, name) = (account_type_id.trim(), name.trim());
+    if type_id.is_empty() || name.is_empty() {
+        return Err(backend_error("account", -3, "账号类型和名称不能为空"));
+    }
+    let body = json!({ "account_type_id": type_id, "name": name });
+    let data = post_backend_json(auth, "/api/v1/assets/accounts", &body, "account").await?;
+    parse_accounts(&json!({ "items": [data] }))
+        .pop()
+        .ok_or_else(|| backend_error("account", -4, "后台未返回新建的账号"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::mock::{MockResponse, MockServer};
+
+    const BASE: &str = "https://console.mock/api/v1/assets";
+
+    #[tokio::test]
+    async fn account_types_are_listed_and_accounts_created() {
+        let server = MockServer::start().await;
+        server.on("GET", &format!("{BASE}/account-types"), json!({ "code": 0, "message": "ok", "data": { "items": [
+            { "id": "t1", "name": "夸克网盘" }, { "id": "", "name": "无效" }
+        ] } }));
+        let types = server.run(list_account_types("key")).await.unwrap();
+        assert_eq!(vec![BackendAccountType { id: "t1".into(), name: "夸克网盘".into() }], types);
+
+        server.on("POST", &format!("{BASE}/accounts"), json!({ "code": 0, "message": "ok", "data": { "id": "a1", "name": "主号", "account_type_name": "夸克网盘" } }));
+        let account = server.run(create_account("key", " t1 ", " 主号 ")).await.unwrap();
+        assert_eq!(("a1", "主号", Some("夸克网盘")), (account.id.as_str(), account.name.as_str(), account.account_type_name.as_deref()));
+        assert_eq!(json!({ "account_type_id": "t1", "name": "主号" }), server.only(&format!("{BASE}/accounts")).json());
+
+        // 空名称不发请求。
+        assert_eq!(-3, server.run(create_account("key", "t1", " ")).await.unwrap_err().code);
+        assert_eq!(1, server.requests_to(&format!("{BASE}/accounts")).len());
+    }
+
+    #[tokio::test]
+    async fn create_account_reports_backend_failures() {
+        let server = MockServer::start().await;
+        server.on("POST", &format!("{BASE}/accounts"), json!({ "code": 0, "message": "ok", "data": {} }));
+        assert_eq!(-4, server.run(create_account("key", "t1", "主号")).await.unwrap_err().code);
+        let broken = MockServer::start().await;
+        broken.on_responses("POST", &format!("{BASE}/accounts"), vec![MockResponse::text(500, "oops")]);
+        assert!(broken.run(create_account("key", "t1", "主号")).await.is_err());
+    }
 
     #[test]
     fn parse_quota_should_count_purchased_links() {

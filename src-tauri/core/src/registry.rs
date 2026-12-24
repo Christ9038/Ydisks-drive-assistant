@@ -183,10 +183,10 @@ macro_rules! cmd {
 type S0<S> = Registry<S>;
 
 fn register_import<S: CoreState + Clone + Send + Sync + 'static>(r: &mut S0<S>) {
-    cmd!(r, "parse_import_text_command", |_c, {provider: Provider, account_id: String, text: String, existing_urls: Vec<String>, dedupe_enabled: bool}| {
+    cmd!(r, "parse_import_text_command", |_c, {provider: Option<Provider>, account_id: String, text: String, existing_urls: Vec<String>, dedupe_enabled: bool}| {
         Ok::<_, BackendClientError>(parse_import_text(provider, &account_id, &text, &existing_urls, dedupe_enabled))
     });
-    cmd!(r, "parse_import_csv_command", |_c, {provider: Provider, account_id: String, text: String, existing_urls: Vec<String>, dedupe_enabled: bool}| {
+    cmd!(r, "parse_import_csv_command", |_c, {provider: Option<Provider>, account_id: String, text: String, existing_urls: Vec<String>, dedupe_enabled: bool}| {
         Ok::<_, BackendClientError>(parse_import_csv(provider, &account_id, &text, &existing_urls, dedupe_enabled))
     });
     cmd!(r, "build_original_link_payload_command", |_c, {title: String, share_url: String}| {
