@@ -203,11 +203,20 @@ const PLATFORM_WORDS: [&str; 9] = [
 
 /// 整理出标题：去掉链接、分隔符、提取码和链接说明。
 fn clean_title(text: &str) -> String {
-    let mut text = strip_urls(text);
-    // Markdown 链接「[标题](地址)」只留标题。
-    if text.contains("](") {
-        text = text.replace("](", " ").replace(['[', ')'], " ");
+    let mut plain = text.to_string();
+    for range in find_urls(text).into_iter().rev() {
+        // Markdown 链接「[标题](地址)」连同括号一起去掉，只留标题；标题自己的括号不动。
+        let markdown = plain[..range.start].ends_with("](") && plain[range.end..].starts_with(')');
+        if markdown {
+            plain.replace_range(range.start - 2..range.end + 1, " ");
+            if let Some(open) = plain[..range.start - 2].rfind('[') {
+                plain.replace_range(open..open + 1, " ");
+            }
+        } else {
+            plain.replace_range(range, " ");
+        }
     }
+    let text = plain;
     let words = text
         .replace([',', '，', '|'], " ")
         .split_whitespace()
@@ -392,28 +401,52 @@ fn cell_links(cell: &str) -> Vec<Range<usize>> {
 
 /// 表头里标题所在的列；首行有链接（没有表头）或表头没写标题时返回 `None`。
 fn title_column(header: &[String]) -> Option<usize> {
+    const NAMES: [&str; 10] = [
+        "标题", "名称", "资源名称", "资源名", "文件名", "文件名称", "片名", "商品名称", "title", "name",
+    ];
     if header.iter().any(|cell| !cell_links(cell).is_empty()) {
         return None;
     }
-    ["标题", "名称"]
+    // 「渠道名称」「网盘名称」不是标题，所以名称类只认完整写法。
+    header
         .iter()
-        .find_map(|word| header.iter().position(|cell| cell.contains(word)))
+        .position(|cell| NAMES.contains(&cell.trim().to_ascii_lowercase().as_str()))
+        .or_else(|| header.iter().position(|cell| cell.contains("标题")))
 }
 
-/// 一行表格的标题：先看表头指定的列；没有时取第一个不是链接、序号、提取码的格子。首列除非是链接或序号，否则就是标题。
+/// 表头写明属于其它平台的提取码列（如「夸克提取码」），不能补给百度链接。
+fn foreign_code_columns(header: &[String]) -> Vec<usize> {
+    let has = |cell: &str, words: &[&str]| words.iter().any(|word| cell.contains(word));
+    (0..header.len())
+        .filter(|column| {
+            let cell = &header[*column];
+            cell_links(cell).is_empty() && has(cell, &["夸克", "迅雷"]) && has(cell, &["提取码", "访问码", "密码"])
+        })
+        .collect()
+}
+
+/// 一行表格的标题：先看表头指定的列；没有时用首列。首列是空的或是链接，就取第一个不是链接、提取码的格子；
+/// 首列是数字而且它和链接之间另有文字时，数字是序号。
 fn row_title(cells: &[String], title_column: Option<usize>) -> String {
-    let is_number = |cell: &str| cell.chars().all(|ch| ch.is_ascii_digit());
-    let is_text = |column: usize, cell: &str| {
+    let has_link = |cell: &String| !cell_links(cell).is_empty();
+    let is_text = |cell: &&String| {
         !cell.is_empty()
             && find_urls(cell).is_empty()
-            && cell_links(cell).is_empty()
-            && !is_number(cell)
-            && (column == 0 || extract_loose_access_code(cell).is_none())
-            && extract_labeled_access_code(cell).filter(|_| column > 0).is_none()
+            && !has_link(cell)
+            && extract_loose_access_code(cell).is_none()
+            && extract_labeled_access_code(cell).is_none()
     };
     let named = title_column
         .and_then(|column| cells.get(column))
-        .filter(|cell| !cell.is_empty() && cell_links(cell).is_empty());
+        .filter(|cell| !cell.is_empty() && !has_link(cell));
+    let first = cells
+        .first()
+        .filter(|cell| !cell.is_empty() && !has_link(cell) && find_urls(cell).is_empty());
+    let from_first = first.map(|first| {
+        let serial = first.chars().all(|ch| ch.is_ascii_digit());
+        let before_link = cells.iter().skip(1).take_while(|cell| !has_link(cell)).find(is_text);
+        before_link.filter(|_| serial).unwrap_or(first)
+    });
     // 链接和标题写在同一格里。
     let beside_link = || {
         cells
@@ -423,10 +456,10 @@ fn row_title(cells: &[String], title_column: Option<usize>) -> String {
             .find(|title| !title.is_empty())
     };
     named
-        .or_else(|| cells.iter().enumerate().find(|(column, cell)| is_text(*column, cell)).map(|(_, cell)| cell))
+        .or(from_first)
+        .or_else(|| cells.iter().find(is_text))
         .cloned()
         .or_else(beside_link)
-        .or_else(|| cells.first().filter(|cell| is_number(cell)).cloned())
         .unwrap_or_default()
 }
 
@@ -460,7 +493,13 @@ fn parse_csv_line(cells: &[String], title_column: Option<usize>) -> Vec<ParsedIm
 }
 
 /// 从某一列往右找提取码：跳过其它平台的链接列，遇到下一个百度链接为止。
+/// 右边一格空着、后面又是别的链接时，是「链接,提取码,链接,提取码」的排法，说明这个链接没有提取码。
 fn access_code_right_of(cells: &[String], column: usize) -> Option<String> {
+    let right = &cells[column + 1..];
+    let blank = right.first().is_some_and(|cell| cell.is_empty());
+    if blank && right.iter().any(|cell| !cell_links(cell).is_empty()) {
+        return None;
+    }
     cells
         .iter()
         .skip(column + 1)
@@ -469,20 +508,36 @@ fn access_code_right_of(cells: &[String], column: usize) -> Option<String> {
         .find_map(|cell| extract_labeled_access_code(cell).or_else(|| extract_loose_access_code(cell)))
 }
 
-/// 逐行解析粘贴文本。提取码单独写在链接下一行时，补给上一个还没有提取码的百度链接。
+/// 单独一行的提取码。「达芬奇密码 2006」这样的标题不算：「密码」「pwd」「code」要写在行首并带冒号或等号。
+fn standalone_access_code(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let explicit = lower.contains("提取码") || lower.contains("访问码");
+    let leading = ["密码", "pwd", "code"]
+        .iter()
+        .filter_map(|label| lower.strip_prefix(label))
+        .any(|rest| rest.trim_start().starts_with([':', '：', '=']));
+    let other = ["解压", "夸克", "迅雷"].iter().any(|word| line.contains(word));
+    ((explicit || leading) && !other)
+        .then(|| extract_labeled_access_code(line))
+        .flatten()
+}
+
+/// 逐行解析粘贴文本。提取码单独写在链接下一行时，补给上一行里还没有提取码的百度链接。
 fn parse_text_lines(text: &str) -> Vec<Vec<ParsedImportResource>> {
     let mut lines: Vec<Vec<ParsedImportResource>> = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let items = parse_resource_line(line);
-        // 「解压密码」不是提取码。
-        let code = (items.is_empty() && !line.contains("解压"))
-            .then(|| extract_labeled_access_code(line))
-            .flatten();
+        let code = items.is_empty().then(|| standalone_access_code(line)).flatten();
         let waiting = lines
             .iter_mut()
             .rev()
-            .find_map(|items| items.last_mut())
-            .filter(|item| item.provider == Provider::Baidu && !item.source_url.contains("pwd="));
+            .find(|items| !items.is_empty())
+            .and_then(|items| {
+                items
+                    .iter_mut()
+                    .rev()
+                    .find(|item| item.provider == Provider::Baidu && !item.source_url.contains("pwd="))
+            });
         if let (Some(code), Some(item)) = (code, waiting) {
             item.source_url = with_access_code(std::mem::take(&mut item.source_url), Some(code));
             continue;
@@ -490,6 +545,21 @@ fn parse_text_lines(text: &str) -> Vec<Vec<ParsedImportResource>> {
         lines.push(items);
     }
     lines
+}
+
+/// 把 CSV 切成行和列；用制表符分隔的行（从表格另存或复制来的）按制表符切。
+fn split_table(text: &str) -> Vec<Vec<String>> {
+    split_csv(text)
+        .into_iter()
+        .map(|cells| {
+            let tabbed = cells.iter().any(|cell| cell.contains('\t') && !find_urls(cell).is_empty());
+            if tabbed || (cells.len() == 1 && cells[0].contains('\t')) {
+                cells.join(",").split('\t').map(|cell| cell.trim().to_string()).collect()
+            } else {
+                cells
+            }
+        })
+        .collect()
 }
 
 /// 解析粘贴文本，并过滤平台不符、无法识别和重复链接。`provider` 为 `None` 时三个平台都收。
@@ -517,8 +587,16 @@ pub fn parse_import_csv(
     existing_urls: &[String],
     dedupe_enabled: bool,
 ) -> ImportParseResult {
-    let rows = split_csv(text);
+    let mut rows = split_table(text);
     let title_column = rows.first().and_then(|header| title_column(header));
+    let foreign = rows.first().map(|header| foreign_code_columns(header)).unwrap_or_default();
+    for cells in &mut rows {
+        for column in &foreign {
+            if let Some(cell) = cells.get_mut(*column) {
+                cell.clear();
+            }
+        }
+    }
     parse_import_items(
         provider.into(),
         account_id,
@@ -1058,5 +1136,40 @@ mod tests {
             csv("A,pan.quark.cn/s/a,https://pan.baidu.com/s/1a,9x8y"),
             expect(&[("A", "pan.quark.cn/s/a"), ("A", "https://pan.baidu.com/s/1a?pwd=9x8y")]),
         );
+    }
+
+    #[test]
+    fn titles_are_not_mistaken_for_access_codes_or_markdown() {
+        let text = |text: &str| parsed(parse_import_text(None, "", text, &[], true));
+        for title in ["达芬奇密码 2006", "Source Code 2011", "夸克提取码：9x8y"] {
+            assert_eq!(text(&format!("https://pan.baidu.com/s/1a\n{title}")), expect(&[("未命名资源", "https://pan.baidu.com/s/1a")]), "{title}");
+        }
+        for code in ["密码：9x8y", "pwd=9x8y", "百度提取码 9x8y"] {
+            assert_eq!(text(&format!("https://pan.baidu.com/s/1a\n{code}")), expect(&[("未命名资源", "https://pan.baidu.com/s/1a?pwd=9x8y")]), "{code}");
+        }
+        // 百度链接不是上一行最后一个链接。
+        assert_eq!(
+            text("电影 https://pan.baidu.com/s/1b https://pan.quark.cn/s/a\n提取码：ab12"),
+            expect(&[("电影", "https://pan.baidu.com/s/1b?pwd=ab12"), ("电影", "https://pan.quark.cn/s/a")]),
+        );
+        assert_eq!(text("电影[4K](全集) https://pan.quark.cn/s/a"), expect(&[("电影[4K](全集)", "https://pan.quark.cn/s/a")]));
+        assert_eq!(text("合集](https://pan.quark.cn/s/a)"), expect(&[("合集", "https://pan.quark.cn/s/a")]));
+    }
+
+    #[test]
+    fn csv_headers_serials_tabs_and_paired_codes() {
+        let csv = |csv: &str| parsed(parse_import_csv(None, "", csv, &[], true));
+        let quark = |title: &str| expect(&[(title, "https://pan.quark.cn/s/a")]);
+        assert_eq!(csv("片名,链接,渠道名称\n电影A,https://pan.quark.cn/s/a,抖音"), quark("电影A"));
+        assert_eq!(csv("资源,链接,渠道名称\n电影A,https://pan.quark.cn/s/a,抖音"), quark("电影A"));
+        // 纯数字的片名不是序号。
+        assert_eq!(csv("1917,https://pan.quark.cn/s/a,,战争片"), quark("1917"));
+        assert_eq!(csv(",https://pan.quark.cn/s/a,,战争片"), quark("战争片"));
+        // 制表符分隔的文件。
+        assert_eq!(csv("标题\t链接\t提取码\n电影,全集\thttps://pan.baidu.com/s/1b\tab12"), expect(&[("电影,全集", "https://pan.baidu.com/s/1b?pwd=ab12")]));
+        // 夸克的提取码不给百度。
+        let both = expect(&[("电影", "https://pan.baidu.com/s/1b"), ("电影", "https://pan.quark.cn/s/a")]);
+        assert_eq!(csv("标题,百度链接,夸克链接,夸克提取码\n电影,https://pan.baidu.com/s/1b,https://pan.quark.cn/s/a,qk12\n缺列"), both);
+        assert_eq!(csv("电影,https://pan.baidu.com/s/1b,,https://pan.quark.cn/s/a,qk12"), both);
     }
 }
