@@ -205,7 +205,18 @@ pub fn batch_to_row(batch: &Batch) -> BatchRow {
     }
 }
 
-/// 数据库行 → 批次；JSON 列损坏时按空列表处理，状态无法识别的批次返回 `None`。
+/// 解析必须完整的 JSON 列（明细、短链目标）。内容看不懂（例如装回旧版后遇到新版写入的取值）时返回 `None`：
+/// 整条记录不加载，数据库里的原行保持不动；按空列表处理的话，下次保存就会把原内容覆盖掉。
+fn parse_list<T: serde::de::DeserializeOwned>(id: &str, column: &str, text: &str) -> Option<Vec<T>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    serde_json::from_str(text)
+        .map_err(|error| tracing::warn!(id, column, %error, "记录内容无法识别，已跳过，原数据保留"))
+        .ok()
+}
+
+/// 数据库行 → 批次；状态、明细或短链目标无法识别的批次返回 `None`（原行保留），日志损坏时按空列表处理。
 pub fn batch_from_row(row: &BatchRow) -> Option<Batch> {
     let status = parse_enum(&row.status)?;
     let provider = parse_enum(&row.provider)?;
@@ -229,9 +240,9 @@ pub fn batch_from_row(row: &BatchRow) -> Option<Batch> {
         created_at: row.created_at.clone(),
         updated_at: row.updated_at.clone(),
         local_engine: row.local_engine,
-        items: serde_json::from_str(&row.items_json).unwrap_or_default(),
+        items: parse_list(&row.id, "items", &row.items_json)?,
         logs: serde_json::from_str(&row.logs_json).unwrap_or_default(),
-        short_link_targets: serde_json::from_str(&row.short_link_targets_json).unwrap_or_default(),
+        short_link_targets: parse_list(&row.id, "short_link_targets", &row.short_link_targets_json)?,
         extensions: serde_json::from_str(&row.extensions_json).ok(),
     })
 }
@@ -252,7 +263,7 @@ pub fn history_to_row(history: &History) -> HistoryRow {
     }
 }
 
-/// 数据库行 → 历史；状态无法识别时返回 `None`。
+/// 数据库行 → 历史；状态或明细无法识别时返回 `None`（原行保留）。
 pub fn history_from_row(row: &HistoryRow) -> Option<History> {
     Some(History {
         id: row.id.clone(),
@@ -261,7 +272,7 @@ pub fn history_from_row(row: &HistoryRow) -> Option<History> {
         total: row.total,
         completed: row.completed,
         failed: row.failed,
-        items: serde_json::from_str(&row.items_json).unwrap_or_default(),
+        items: parse_list(&row.id, "items", &row.items_json)?,
         logs: Some(serde_json::from_str(&row.logs_json).unwrap_or_default()),
     })
 }

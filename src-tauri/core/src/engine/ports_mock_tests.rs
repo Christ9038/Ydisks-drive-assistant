@@ -143,16 +143,44 @@ async fn batches_and_history_round_trip_through_sqlite() {
     assert_eq!(r#"{"host":{"k":1}}"#, row.extensions_json);
     assert_eq!(with_extensions.extensions, batch_from_row(&row).unwrap().extensions);
 
-    // 无法识别的状态 / 平台：读的时候跳过；损坏的 JSON 列按空处理。
+    // 看不懂的状态、明细、短链目标（如装回旧版后遇到新版的取值）：整条跳过；空列与损坏的日志按空处理。
     let mut row = batch_to_row(&batch);
     row.status = "weird".into();
     assert!(batch_from_row(&row).is_none());
     let mut row = batch_to_row(&batch);
-    row.items_json = "{bad".into();
-    assert!(batch_from_row(&row).unwrap().items.is_empty());
+    (row.items_json, row.logs_json) = (String::new(), "{bad".into());
+    let loaded = batch_from_row(&row).unwrap();
+    assert!(loaded.items.is_empty() && loaded.logs.is_empty());
+    let mut row = batch_to_row(&batch);
+    row.short_link_targets_json = "{bad".into();
+    assert!(batch_from_row(&row).is_none());
     let mut history_row = history_to_row(&done);
     history_row.status = "weird".into();
     assert!(history_from_row(&history_row).is_none());
+
+    // 明细里有不认识的取值：不加载，也不会被之后的保存覆盖，换回新版后原样可用。
+    let unknown = batch_to_row(&batch).items_json.replacen("\"status\":\"", "\"status\":\"future_", 1);
+    assert!(unknown.contains("future_"));
+    let mut row = batch_to_row(&batch);
+    row.items_json = unknown.clone();
+    let mut history_row = history_to_row(&done);
+    history_row.items_json = unknown.clone();
+    let stored = row.clone();
+    with_connection(&core, "db", move |conn| {
+        crate::db::batch_repo::save_batch(conn, &stored)?;
+        crate::db::batch_repo::save_history(conn, &history_row)
+    })
+    .await
+    .unwrap();
+    let (batches, history) = ports.load().await.unwrap();
+    assert_eq!((0, 0), (batches.len(), history.len()));
+    let kept = with_connection(&core, "db", |conn| {
+        use crate::db::batch_repo;
+        Ok((batch_repo::list_batches(conn)?.remove(0).items_json, batch_repo::list_history(conn)?.remove(0).items_json))
+    })
+    .await
+    .unwrap();
+    assert_eq!((unknown.clone(), unknown), kept);
 
     // 登录态失效：账号标记为需要人工处理。
     ports.mark_account_attention("q1".into(), "Cookie 已失效".into()).await;
