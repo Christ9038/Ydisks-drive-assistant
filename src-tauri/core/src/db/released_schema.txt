@@ -1,0 +1,53 @@
+app_settings.key TEXT PRIMARY KEY 1
+app_settings.updated_at TEXT NOT NULL
+app_settings.value TEXT NOT NULL
+batches.completed INTEGER NOT NULL DEFAULT 0
+batches.created_at TEXT NOT NULL
+batches.current_index INTEGER NOT NULL DEFAULT 0
+batches.current_step TEXT NOT NULL DEFAULT ''
+batches.extensions_json TEXT NOT NULL DEFAULT ''
+batches.id TEXT PRIMARY KEY 1
+batches.items_json TEXT NOT NULL DEFAULT '[]'
+batches.local_engine INTEGER NOT NULL DEFAULT 0
+batches.logs_json TEXT NOT NULL DEFAULT '[]'
+batches.progress REAL NOT NULL DEFAULT 0
+batches.provider TEXT NOT NULL
+batches.provider_account_id TEXT NOT NULL
+batches.provider_account_name TEXT NOT NULL
+batches.queue_position INTEGER
+batches.retrying INTEGER NOT NULL DEFAULT 0
+batches.short_link_target_count INTEGER NOT NULL DEFAULT 0
+batches.short_link_targets_json TEXT NOT NULL DEFAULT '[]'
+batches.status TEXT NOT NULL
+batches.target_folder_ref TEXT NOT NULL
+batches.total INTEGER NOT NULL DEFAULT 0
+batches.updated_at TEXT NOT NULL
+batches.waiting_quota INTEGER NOT NULL DEFAULT 0
+batches.ydisks_account_id TEXT NOT NULL
+batches.ydisks_account_name TEXT NOT NULL
+history.batch_id TEXT NOT NULL
+history.completed INTEGER NOT NULL DEFAULT 0
+history.created_at TEXT NOT NULL
+history.failed INTEGER NOT NULL DEFAULT 0
+history.id TEXT PRIMARY KEY 1
+history.items_json TEXT NOT NULL DEFAULT '[]'
+history.logs_json TEXT NOT NULL DEFAULT '[]'
+history.status TEXT NOT NULL
+history.total INTEGER NOT NULL DEFAULT 0
+provider_accounts.created_at TEXT NOT NULL
+provider_accounts.credential TEXT
+provider_accounts.display_name TEXT NOT NULL
+provider_accounts.id TEXT PRIMARY KEY 1
+provider_accounts.last_checked TEXT NOT NULL DEFAULT ''
+provider_accounts.login_name TEXT NOT NULL
+provider_accounts.network_mode TEXT NOT NULL DEFAULT 'direct'
+provider_accounts.pending_reason TEXT
+provider_accounts.provider TEXT NOT NULL
+provider_accounts.proxy_id TEXT
+provider_accounts.purpose TEXT NOT NULL DEFAULT ''
+provider_accounts.status TEXT NOT NULL
+provider_accounts.updated_at TEXT NOT NULL
+proxies.created_at TEXT NOT NULL
+proxies.id TEXT PRIMARY KEY 1
+proxies.name TEXT NOT NULL
+proxies.url TEXT NOT NULL

@@ -5,6 +5,7 @@
 
 pub mod account_repo;
 pub mod batch_repo;
+pub mod compat;
 pub mod models;
 pub mod proxy_repo;
 pub mod schema;
@@ -25,7 +26,7 @@ impl DbState {
     pub fn open(path: &std::path::Path) -> Result<Self, BackendClientError> {
         let conn = Connection::open(path)
             .map_err(crate::error::fail_with("db", -7, "打开数据库失败："))?;
-        migrate(&conn)?;
+        compat::migrate_checked(&conn, "db", schema::CURRENT_VERSION, migrate)?;
         Ok(DbState(Arc::new(Mutex::new(conn))))
     }
 }
@@ -253,6 +254,27 @@ mod migration_tests {
             Some("secret")
         );
         assert!(!settings_repo::has_api_key(&conn).unwrap());
+    }
+
+    /// 旧版要能打开新版用过的数据库：已发布的结构只加不改。
+    /// 当前结构每次都写到 `src-tauri/target/schema-lite.txt`；发版后用它覆盖 `released_schema.txt`。
+    #[test]
+    fn schema_only_grows_since_the_last_release() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("schema-lite.txt"), compat::snapshot(&conn).unwrap()).unwrap();
+        let problems = compat::compare_with_release(include_str!("released_schema.txt"), &conn).unwrap();
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn current_version_matches_the_last_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(schema::CURRENT_VERSION, version);
     }
 
     #[test]
