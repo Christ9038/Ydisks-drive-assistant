@@ -115,3 +115,23 @@ fn a_credential_without_a_refresh_token_is_left_alone() {
     let mut credential = xunlei_empty_credential("tokens");
     assert!(!tokens::adopt_latest(&mut credential));
 }
+
+#[tokio::test]
+async fn patch_requests_send_the_body_and_refresh_an_expired_token() {
+    let server = MockServer::start().await;
+    let url = "https://api-pan.xunlei.com/drive/v1/files/f1";
+    server
+        .on_responses("PATCH", url, vec![expired(), MockResponse::json(json!({ "id": "f1", "name": "新名" }))])
+        .on("POST", TOKEN, tokens(2));
+    server
+        .run(async {
+            let mut credential = normalize_xunlei_credential(&stored("at-1", "rt-1")).unwrap();
+            let renamed = xunlei_json_patch(&mut credential, url, &json!({ "name": "新名" }), "t", 5).await.unwrap();
+            assert_eq!(json!("新名"), renamed["name"]);
+            assert_eq!("rt-2", credential.refresh_token);
+        })
+        .await;
+    let sent = server.requests_to(url);
+    assert_eq!(2, sent.len());
+    assert!(sent.iter().all(|request| request.json() == json!({ "name": "新名" })));
+}
