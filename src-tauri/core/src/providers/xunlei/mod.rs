@@ -5,7 +5,7 @@
 
 mod tokens;
 mod util;
-pub(crate) use tokens::register_database;
+pub(crate) use tokens::{latest_for_storage, register_database};
 pub use tokens::xunlei_same_credential;
 use util::*;
 // 重新导出哈希工具，供 `auth::windows` 等模块经 `xunlei::xunlei_hash_hex` 调用。
@@ -30,6 +30,7 @@ use crate::http::client::{
     run_http_json_get_strict, run_http_json_request, run_http_json_request_strict,
     take_url_token_after, url_with_params, EmptyStringFallback,
 };
+use crate::http::network::{current_network, with_network};
 use crate::providers::normalize_xunlei_parent_id;
 use crate::types::{
     ProviderLoginResult, ProviderTransferResult, XunleiLoginCheckResult, XunleiLoginQrResult,
@@ -538,10 +539,24 @@ async fn xunlei_refresh_access_token(
         ));
     }
     // refresh token 只能用一次：排队刷新，别的请求已经换过就直接用新的。
-    let _turn = tokens::REFRESHING.lock().await;
+    let turn = tokens::refresh_turn(&credential.refresh_token).lock_owned().await;
     if tokens::adopt_latest(credential) {
         return Ok(());
     }
+    // 放进单独的任务：请求发出后旧令牌就可能作废，调用方中途取消（如关掉网页）也要把新令牌收下并保存。
+    let mut fresh = credential.clone();
+    let task = with_network(current_network(), async move {
+        let _turn = turn;
+        xunlei_exchange_refresh_token(&mut fresh).await.map(|()| fresh)
+    });
+    *credential = tokio::spawn(crate::rt::carry(task))
+        .await
+        .map_err(crate::error::fail_with("xunlei_token", -7, "刷新迅雷令牌的任务中断："))??;
+    Ok(())
+}
+
+/// 向迅雷换取新令牌并保存；调用方已经排好队。
+async fn xunlei_exchange_refresh_token(credential: &mut XunleiCredential) -> Result<(), BackendClientError> {
     let used = credential.refresh_token.clone();
     let body = serde_json::json!({
         "grant_type": "refresh_token",

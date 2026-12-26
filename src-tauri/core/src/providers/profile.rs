@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::config::XUNLEI_API_BASE;
 use crate::error::{backend_error, BackendClientError};
 use crate::http::client::{as_string, run_http_json_request, url_with_params};
-use crate::providers::baidu::baidu_headers;
+use crate::providers::baidu::{baidu_headers, baidu_response_error_message};
 use crate::providers::quark::{quark_get, quark_params};
 use crate::providers::xunlei::{normalize_xunlei_credential, xunlei_json_get};
 use crate::types::Provider;
@@ -95,8 +95,11 @@ async fn baidu_profile(cookie: &str) -> Result<AccountProfile, BackendClientErro
         "baidu_quota",
     )
     .await?;
-    if quota.get("errno").and_then(Value::as_i64).unwrap_or(-1) != 0 {
-        return Err(backend_error("baidu_auth", 1002, "百度登录态无效或已过期"));
+    // 只有 -6 表示没登录；限流、服务器出错等要如实说明，不能让用户白白重新登录。
+    match quota.get("errno").and_then(Value::as_i64) {
+        Some(0) => {}
+        Some(-6) => return Err(backend_error("baidu_auth", 1002, "百度登录态无效或已过期")),
+        errno => return Err(backend_error("baidu_quota", errno.unwrap_or(-4) as i32, baidu_response_error_message(&quota, "读取百度网盘容量失败"))),
     }
     let info = get(
         "https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo&channel=chunlei&web=1&app_id=250528",
@@ -207,6 +210,12 @@ mod tests {
         let server = MockServer::start().await;
         server.on("GET", QUOTA, json!({ "errno": -6 }));
         assert_eq!("baidu_auth", server.run(provider_account_profile(Provider::Baidu, "BDUSS=1")).await.unwrap_err().stage);
+        for (body, code) in [(json!({ "errno": 31034 }), 31034), (json!({ "message": "busy" }), -4)] {
+            let server = MockServer::start().await;
+            server.on("GET", QUOTA, body);
+            let error = server.run(provider_account_profile(Provider::Baidu, "BDUSS=1")).await.unwrap_err();
+            assert_eq!(("baidu_quota", code), (error.stage.as_str(), error.code));
+        }
         assert_eq!(1001, provider_account_profile(Provider::Baidu, " ").await.unwrap_err().code);
     }
 

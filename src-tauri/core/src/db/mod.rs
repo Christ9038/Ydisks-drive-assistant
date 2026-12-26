@@ -141,7 +141,10 @@ pub async fn save_login_result(
     credential: String,
     login_name: String,
 ) -> Result<(), BackendClientError> {
+    let scope = crate::http::client::request_scope();
     with_connection(app, "db", move |conn| {
+        // 检测登录期间别的任务可能已经换过迅雷令牌：以最新的为准。
+        let credential = crate::providers::xunlei::latest_for_storage(&scope, credential)?;
         account_repo::save_account_credential(conn, &account_id, &credential, &login_name)
     })
     .await
