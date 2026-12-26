@@ -27,7 +27,10 @@ impl DbState {
         let conn = Connection::open(path)
             .map_err(crate::error::fail_with("db", -7, "打开数据库失败："))?;
         compat::migrate_checked(&conn, "db", schema::CURRENT_VERSION, migrate)?;
-        Ok(DbState(Arc::new(Mutex::new(conn))))
+        let conn = Arc::new(Mutex::new(conn));
+        // 迅雷刷新令牌后要写回这里。
+        crate::providers::xunlei::register_database(&conn);
+        Ok(DbState(conn))
     }
 }
 
