@@ -3,7 +3,8 @@
 //! 接口：
 //! - 夸克 `GET drive-pc.quark.cn/1/clouddrive/member`：`total_capacity`、`use_capacity`、`member_type`。
 //! - 百度 `GET pan.baidu.com/api/quota`：`total`、`used`；`xpan/nas?method=uinfo` 的 `vip_type`。
-//! - 迅雷 `GET {api_base}/about`：`quota.limit`、`quota.usage`（字符串）。会员字段没有查到公开说明，确认前一律留空。
+//! - 迅雷 `GET {api_base}/about`：`quota.limit`、`quota.usage`（字符串）；`xluser-ssl.xunlei.com/v1/user/me` 的
+//!   `vip_info[0]`：`is_vip`、`vas_type`（5 超级会员，3 白金会员）、`level`。超级会员用真实账号确认过，白金会员按同一账号的历史记录推断。
 //!
 //! 会员类型认不出来时为空串，由界面决定不显示，不做猜测。
 
@@ -12,7 +13,7 @@ use serde_json::Value;
 
 use crate::config::XUNLEI_API_BASE;
 use crate::error::{backend_error, BackendClientError};
-use crate::http::client::{as_string, run_http_json_request, url_with_params};
+use crate::http::client::{as_string, json_scalar_to_string, run_http_json_request, url_with_params};
 use crate::providers::baidu::{baidu_headers, baidu_response_error_message};
 use crate::providers::quark::{quark_get, quark_params};
 use crate::providers::xunlei::{normalize_xunlei_credential, xunlei_json_get};
@@ -27,6 +28,7 @@ pub struct AccountProfile {
     /// 已用容量。
     pub used: u64,
     /// 会员类型：`normal` / `vip` / `svip` / `svip_plus` / `88vip`；认不出来为空串。
+    /// 平台有会员等级时跟在后面，例如 `svip:9`（目前只有迅雷）。
     pub member: String,
 }
 
@@ -116,16 +118,32 @@ async fn baidu_profile(cookie: &str) -> Result<AccountProfile, BackendClientErro
     build("baidu_quota", bytes_of(quota.get("total")), bytes_of(quota.get("used")), member)
 }
 
+/// 迅雷的会员类型与等级；认不出来为空串。
+fn xunlei_member(me: &Value) -> String {
+    let field = |name: &str| json_scalar_to_string(me.pointer("/vip_info/0").and_then(|info| info.get(name)));
+    let kind = match (field("is_vip").as_str(), field("vas_type").as_str()) {
+        ("0", _) => return "normal".to_string(),
+        ("1", "5") => "svip",
+        ("1", "3") => "vip",
+        _ => return String::new(),
+    };
+    match field("level").parse::<u32>() {
+        Ok(level) if level > 0 => format!("{kind}:{level}"),
+        _ => kind.to_string(),
+    }
+}
+
 async fn xunlei_profile(credential: &str) -> Result<AccountProfile, BackendClientError> {
     let mut credential = normalize_xunlei_credential(credential)?;
     let base = if credential.api_base.trim().is_empty() { XUNLEI_API_BASE.to_string() } else { credential.api_base.clone() };
     let about = xunlei_json_get(&mut credential, &format!("{base}/about"), "xunlei_quota", 20).await?;
+    let me = xunlei_json_get(&mut credential, "https://xluser-ssl.xunlei.com/v1/user/me", "xunlei_account", 20).await.unwrap_or_default();
     let quota = about.get("quota");
     build(
         "xunlei_quota",
         bytes_of(quota.and_then(|q| q.get("limit"))),
         bytes_of(quota.and_then(|q| q.get("usage"))),
-        "",
+        &xunlei_member(&me),
     )
 }
 
@@ -180,6 +198,7 @@ mod tests {
     const QUOTA: &str = "https://pan.baidu.com/api/quota";
     const UINFO: &str = "https://pan.baidu.com/rest/2.0/xpan/nas";
     const ABOUT: &str = "https://api-pan.xunlei.com/drive/v1/about";
+    const ME: &str = "https://xluser-ssl.xunlei.com/v1/user/me";
 
     fn profile(total: u64, used: u64, member: &str) -> AccountProfile {
         AccountProfile { total, used, member: member.into() }
@@ -217,6 +236,23 @@ mod tests {
             assert_eq!(("baidu_quota", code), (error.stage.as_str(), error.code));
         }
         assert_eq!(1001, provider_account_profile(Provider::Baidu, " ").await.unwrap_err().code);
+    }
+
+    #[tokio::test]
+    async fn xunlei_member_and_level_come_from_the_user_info() {
+        let info = |vip: Value, kind: Value, level: Value| json!({ "vip_info": [{ "is_vip": vip, "vas_type": kind, "level": level }] });
+        for (me, member) in [
+            (info(json!("1"), json!("5"), json!("9")), "svip:9"),
+            (info(json!(1), json!(3), json!(2)), "vip:2"),
+            (info(json!("1"), json!("5"), json!("0")), "svip"),
+            (info(json!("0"), json!("0"), json!("3")), "normal"),
+            (info(json!("1"), json!("8"), json!("3")), ""),
+            (json!({}), ""),
+        ] {
+            let server = MockServer::start().await;
+            server.on("GET", ABOUT, json!({ "quota": { "limit": "10", "usage": "3" } })).on("GET", ME, me);
+            assert_eq!(profile(10, 3, member), server.run(provider_account_profile(Provider::Xunlei, "bare-token")).await.unwrap());
+        }
     }
 
     #[tokio::test]
