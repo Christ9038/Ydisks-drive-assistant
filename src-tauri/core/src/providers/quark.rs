@@ -143,36 +143,8 @@ pub(crate) fn capture_quark_login_from_window(
     })
 }
 
-/// 校验夸克 Cookie 有效性并返回登录信息：先探测网盘根目录确认可用，再依次从 member / account 接口取昵称，Cookie 为空或失效时报 `quark_auth` 错误。
-pub(crate) async fn quark_account_info(
-    cookie: &str,
-) -> Result<QuarkLoginResult, BackendClientError> {
-    if cookie.trim().is_empty() {
-        return Err(backend_error(
-            "quark_auth",
-            1001,
-            "夸克账号缺少 Cookie，请先重新登录",
-        ));
-    }
-
-    // 登录态检测要贴近实际功能：能读取网盘根目录，才说明这个 Cookie 可用于目录选择和转存。
-    let mut probe_params = quark_params();
-    probe_params.extend([
-        ("pdir_fid", "0".to_string()),
-        ("_page", "1".to_string()),
-        ("_size", "1".to_string()),
-        ("_fetch_total", "0".to_string()),
-        ("_sort", "file_type:asc,updated_at:desc".to_string()),
-    ]);
-    let probe_url = url_with_params(
-        "https://drive-pc.quark.cn/1/clouddrive/file/sort",
-        &probe_params,
-    );
-    let probe_response =
-        run_quark_json_request::<serde_json::Value>(cookie, "GET", &probe_url, None, "quark_auth")
-            .await?;
-    quark_success(probe_response, "quark_auth")?;
-
+/// 读取夸克账号昵称：依次从 member / account 接口取，都读不到时返回占位名称，不算失败。
+pub(crate) async fn quark_login_name(cookie: &str) -> String {
     let member_url = url_with_params(
         "https://drive-pc.quark.cn/1/clouddrive/member",
         &quark_params(),
@@ -208,7 +180,7 @@ pub(crate) async fn quark_account_info(
     .ok()
     .and_then(|response| response.get("data").cloned())
     .unwrap_or(Value::Null);
-    let login_name = [
+    [
         as_string(member_info.get("nickname")),
         as_string(member_info.get("nick_name")),
         as_string(member_info.get("username")),
@@ -222,7 +194,40 @@ pub(crate) async fn quark_account_info(
     ]
     .into_iter()
     .find(|value| !value.is_empty())
-    .unwrap_or_else(|| "夸克已登录账号".to_string());
+    .unwrap_or_else(|| "夸克已登录账号".to_string())
+}
+
+/// 校验夸克 Cookie 有效性并返回登录信息：先探测网盘根目录确认可用，再读取昵称，Cookie 为空或失效时报 `quark_auth` 错误。
+pub(crate) async fn quark_account_info(
+    cookie: &str,
+) -> Result<QuarkLoginResult, BackendClientError> {
+    if cookie.trim().is_empty() {
+        return Err(backend_error(
+            "quark_auth",
+            1001,
+            "夸克账号缺少 Cookie，请先重新登录",
+        ));
+    }
+
+    // 登录态检测要贴近实际功能：能读取网盘根目录，才说明这个 Cookie 可用于目录选择和转存。
+    let mut probe_params = quark_params();
+    probe_params.extend([
+        ("pdir_fid", "0".to_string()),
+        ("_page", "1".to_string()),
+        ("_size", "1".to_string()),
+        ("_fetch_total", "0".to_string()),
+        ("_sort", "file_type:asc,updated_at:desc".to_string()),
+    ]);
+    let probe_url = url_with_params(
+        "https://drive-pc.quark.cn/1/clouddrive/file/sort",
+        &probe_params,
+    );
+    let probe_response =
+        run_quark_json_request::<serde_json::Value>(cookie, "GET", &probe_url, None, "quark_auth")
+            .await?;
+    quark_success(probe_response, "quark_auth")?;
+
+    let login_name = quark_login_name(cookie).await;
 
     Ok(QuarkLoginResult {
         cookie: cookie.to_string(),

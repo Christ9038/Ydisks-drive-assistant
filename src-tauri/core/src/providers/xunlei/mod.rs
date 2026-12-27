@@ -3,7 +3,10 @@
 //! 该模块体量较大，集中了迅雷 SDK 的设备码 OAuth2、验证码面板与转存流程。
 //! 纯哈希 / 签名原语已抽离至子模块 [`util`]。
 
+mod tokens;
 mod util;
+pub(crate) use tokens::{latest_for_storage, register_database};
+pub use tokens::xunlei_same_credential;
 use util::*;
 // 重新导出哈希工具，供 `auth::windows` 等模块经 `xunlei::xunlei_hash_hex` 调用。
 pub(crate) use util::xunlei_hash_hex;
@@ -27,6 +30,7 @@ use crate::http::client::{
     run_http_json_get_strict, run_http_json_request, run_http_json_request_strict,
     take_url_token_after, url_with_params, EmptyStringFallback,
 };
+use crate::http::network::{current_network, with_network};
 use crate::providers::normalize_xunlei_parent_id;
 use crate::types::{
     ProviderLoginResult, ProviderTransferResult, XunleiLoginCheckResult, XunleiLoginQrResult,
@@ -376,6 +380,7 @@ pub fn normalize_xunlei_credential(
         if parsed.api_base.trim().is_empty() {
             parsed.api_base = XUNLEI_API_BASE.to_string();
         }
+        tokens::adopt_latest(&mut parsed);
         return Ok(parsed);
     }
 
@@ -522,7 +527,7 @@ async fn xunlei_refresh_captcha_after_login(
     Ok(())
 }
 
-/// 用 refresh_token 换取新的 access_token 并更新凭证字段；refresh_token 为空时报 `xunlei_token` 错误。
+/// 用 refresh_token 换取新的 access_token，更新凭证字段并写回数据库（见 [`tokens`]）；refresh_token 为空时报 `xunlei_token` 错误。
 async fn xunlei_refresh_access_token(
     credential: &mut XunleiCredential,
 ) -> Result<(), BackendClientError> {
@@ -533,6 +538,26 @@ async fn xunlei_refresh_access_token(
             "迅雷 refresh token 为空，请重新登录",
         ));
     }
+    // refresh token 只能用一次：排队刷新，别的请求已经换过就直接用新的。
+    let turn = tokens::refresh_turn(&credential.refresh_token).lock_owned().await;
+    if tokens::adopt_latest(credential) {
+        return Ok(());
+    }
+    // 放进单独的任务：请求发出后旧令牌就可能作废，调用方中途取消（如关掉网页）也要把新令牌收下并保存。
+    let mut fresh = credential.clone();
+    let task = with_network(current_network(), async move {
+        let _turn = turn;
+        xunlei_exchange_refresh_token(&mut fresh).await.map(|()| fresh)
+    });
+    *credential = tokio::spawn(crate::rt::carry(task))
+        .await
+        .map_err(crate::error::fail_with("xunlei_token", -7, "刷新迅雷令牌的任务中断："))??;
+    Ok(())
+}
+
+/// 向迅雷换取新令牌并保存；调用方已经排好队。
+async fn xunlei_exchange_refresh_token(credential: &mut XunleiCredential) -> Result<(), BackendClientError> {
+    let used = credential.refresh_token.clone();
     let body = serde_json::json!({
         "grant_type": "refresh_token",
         "refresh_token": credential.refresh_token,
@@ -568,6 +593,7 @@ async fn xunlei_refresh_access_token(
     if !user_id.is_empty() {
         credential.user_id = user_id;
     }
+    tokens::remember(&used, credential).await;
     Ok(())
 }
 
@@ -892,6 +918,17 @@ pub async fn xunlei_json_post(
     max_time: u32,
 ) -> Result<Value, BackendClientError> {
     xunlei_json_request(credential, "POST", url, Some(body), stage, max_time).await
+}
+
+/// 执行迅雷带鉴权的 PATCH（JSON 请求体），用于改名。同 [`xunlei_json_post`]，供下游版本使用。
+pub async fn xunlei_json_patch(
+    credential: &mut XunleiCredential,
+    url: &str,
+    body: &Value,
+    stage: &str,
+    max_time: u32,
+) -> Result<Value, BackendClientError> {
+    xunlei_json_request(credential, "PATCH", url, Some(body), stage, max_time).await
 }
 
 /// 执行迅雷带鉴权的 GET 请求：重试与自动刷新逻辑同 `xunlei_json_request`，用于只读接口。
@@ -1531,3 +1568,5 @@ mod mock_tests;
 
 #[cfg(test)]
 mod login_mock_tests;
+#[cfg(test)]
+mod token_tests;
