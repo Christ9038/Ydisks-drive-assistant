@@ -11,7 +11,8 @@ use crate::config::{
     XUNLEI_REVIEW_DONE_PATH, XUNLEI_REVIEW_INIT_SCRIPT, XUNLEI_REVIEW_USER_AGENT,
 };
 use crate::error::{backend_error, BackendClientError};
-use crate::providers::quark::{build_quark_cookie_header, capture_quark_login_from_window};
+use crate::http::network::with_network;
+use crate::providers::quark::{build_quark_cookie_header, capture_quark_login_from_window, quark_login_name};
 use crate::providers::xunlei::{
     start_xunlei_login, xunlei_account_info, xunlei_credential_to_storage, xunlei_login_sessions,
     xunlei_poll_device_token,
@@ -80,9 +81,10 @@ pub(crate) async fn capture_provider_login(
     if provider == Provider::Quark {
         let result = capture_quark_login_from_window(&window)?;
         let _ = window.close();
+        let login_name = quark_login_name(&result.cookie).await;
         return Ok(ProviderLoginResult {
             cookie: result.cookie,
-            login_name: result.login_name,
+            login_name,
             cookie_count: result.cookie_count,
         });
     }
@@ -147,7 +149,12 @@ pub fn watch_login_navigation(
 
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(700)).await;
-        match capture_provider_login(app.clone(), provider, account_id.clone()).await {
+        // 查昵称、校验登录态的请求也走账号自己的代理出口。
+        let captured = match crate::db::load_account_network(&app, account_id.clone()).await {
+            Ok(network) => with_network(network, capture_provider_login(app.clone(), provider, account_id.clone())).await,
+            Err(error) => Err(error),
+        };
+        match captured {
             Ok(result) => {
                 let summary = ProviderLoginSummary::from(&result);
                 match crate::db::save_login_result(
